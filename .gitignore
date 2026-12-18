@@ -1,0 +1,43 @@
+# Dependencias
+node_modules/
+
+# Datos locales del usuario (nunca subir a GitHub)
+data/
+uploads/
+exports/
+cookies/
+*.cookies.txt
+cookies.txt
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Modelos / cachés de IA
+models/
+*.bin
+*.pt
+*.safetensors
+
+# Entorno y secretos
+.env
+.env.*
+*.local
+
+# Exportaciones y temporales
+*.mp4
+*.mp3
+*.wav
+*.webm
+*.lrc.bak
+.tmp/
+*.log
+
+# Sistema / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

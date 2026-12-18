@@ -1,0 +1,128 @@
+/* 14 authentic Viryl typography style blocks */
+.styles-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+
+.style-btn {
+  height: 36px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: #f4f4f7;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  transition: all 0.14s ease;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.style-btn:hover {
+  border-color: var(--border-strong);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.style-btn.active {
+  border-color: #ffffff;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.style-btn[data-style="blur"] {
+  font-family: 'Inter', Helvetica, sans-serif;
+  font-weight: 800;
+  text-transform: uppercase;
+  filter: blur(0.9px);
+}
+
+.style-btn[data-style="brat"] {
+  font-family: 'Arial Narrow', Arial, sans-serif;
+  text-transform: lowercase;
+  background: #8ace00;
+  color: #0b0b0b;
+  letter-spacing: -0.04em;
+  font-size: 13px;
+}
+
+.style-btn[data-style="simple"] {
+  font-family: 'Inter', sans-serif;
+  font-weight: 700;
+}
+
+.style-btn[data-style="tiktok"] {
+  font-family: 'Inter', sans-serif;
+  font-weight: 800;
+  text-shadow: -1.5px -1.5px 0 #000, 1.5px 1.5px 0 #000;
+}
+
+.style-btn[data-style="ink"] {
+  font-family: 'Inter', Helvetica, sans-serif;
+  font-weight: 900;
+  letter-spacing: -0.08em;
+  text-transform: uppercase;
+  font-size: 13px;
+}
+
+.style-btn[data-style="bold"] {
+  font-family: 'Archivo Black', sans-serif;
+  text-transform: uppercase;
+  font-size: 12.5px;
+}
+
+.style-btn[data-style="hollow"] {
+  font-family: 'Archivo Black', sans-serif;
+  text-transform: uppercase;
+  font-size: 12px;
+  color: transparent;
+  -webkit-text-stroke: 1px #ffffff;
+}
+
+.style-btn[data-style="subtitle"] {
+  font-family: 'Arial Narrow', Arial, sans-serif;
+  font-weight: 700;
+  text-transform: lowercase;
+  color: #ebc71d;
+  text-shadow: 0 1px 2px #000;
+}
+
+.style-btn[data-style="elegant"] {
+  font-family: 'Libre Baskerville', serif;
+  text-transform: uppercase;
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+}
+
+.style-btn[data-style="glitch"] {
+  font-family: 'Inter', sans-serif;
+  font-weight: 800;
+  text-transform: uppercase;
+  text-shadow: -1.5px 0 #ff0055, 1.5px 0 #00e5ff;
+}
+
+.style-btn[data-style="handwritten"] {
+  font-family: 'Indie Flower', cursive;
+  font-size: 14px;
+  text-transform: lowercase;
+}
+
+.style-btn[data-style="cursive"] {
+  font-family: 'Playfair Display', serif;
+  font-style: italic;
+  color: #e8c63e;
+  font-size: 13.5px;
+}
+
+.style-btn[data-style="edgy"] {
+  font-family: 'Pirata One', cursive;
+  font-size: 15px;
+}
+
+.style-btn[data-style="league"] {
+  font-family: 'League Gothic', 'Bebas Neue', sans-serif;
+  font-size: 17px;
+  letter-spacing: 0.03em;
+}
