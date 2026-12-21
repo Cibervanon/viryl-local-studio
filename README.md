@@ -11,7 +11,7 @@
 ![Whisper](https://img.shields.io/badge/faster--whisper-Local%20AI-8b5cf6?style=flat-square)
 ![License](https://img.shields.io/badge/Coste-%240%20%C2%B7%20100%25%20Local-0a84ff?style=flat-square)
 
-[📘 Guía completa](docs/GUIA.md) · [🚀 Instalación rápida](#-instalación-en-1-clic-windows) · [✨ Características](#-características) · [📁 Estructura](#-estructura-del-proyecto)
+[📘 Guía completa](docs/GUIA.md) · [🚀 Instalación fácil](#-instalación-fácil-en-windows-1-clic) · [🔄 Cómo actualizar](#-cómo-actualizar) · [✨ Características](#-características) · [📁 Estructura](#-estructura-del-proyecto)
 
 <br />
 
@@ -21,9 +21,11 @@
 
 ---
 
-## 📸 Vista previa
+## 🧭 Cómo funciona en 4 pasos
 
-> Capturas reales incluidas en `docs/screenshots/` (cómo actualizarlas en [`docs/screenshots/README.md`](docs/screenshots/README.md)). El paquete completo de imágenes de producto está en [`screenshots/`](screenshots/INVENTARIO.md).
+![Flujo en 4 pasos de Viryl Local Studio](screenshots/web/desktop/06-portada-documentacion-1920x1080.webp)
+
+![Vista general de Viryl Local Studio](screenshots/web/desktop/02-vista-en-navegador-1920x1080.webp)
 
 | Paso 1 · Canción y Drop Finder | Paso 2 · Clips y Cortes |
 | :---: | :---: |
@@ -32,6 +34,8 @@
 | Paso 3 · Estilo, FX y Letras IA | Paso 4 · Plantillas y Exportación MP4 |
 | :---: | :---: |
 | ![Paso 3 - Estilo y Letras](docs/screenshots/03-estilo-letras.png) | ![Paso 4 - Exportar MP4](docs/screenshots/04-exportar.png) |
+
+> Todas las imágenes y copias optimizadas para web están en [`screenshots/INVENTARIO.md`](screenshots/INVENTARIO.md) y [`docs/screenshots/README.md`](docs/screenshots/README.md).
 
 ---
 
@@ -55,18 +59,43 @@
 
 ---
 
-## 🚀 Instalación en 1 clic (Windows)
+## 🚀 Instalación fácil en Windows (1 clic)
 
-1. Descarga o clona el repositorio.
-2. Ejecuta **`instalar.bat`** (verifica Node.js, instala dependencias `npm`, comprueba `ffmpeg`, `yt-dlp`, Python y ofrece instalar `faster-whisper`).
-3. Ejecuta **`iniciar.bat`** para arrancar el servidor y abrir **http://localhost:3456** automáticamente.
-
-### Instalación manual (Windows / Mac / Linux)
+### 1. Descarga el proyecto
+Para que el botón de **auto-actualización (`↻ Actualizar`)** funcione, lo mejor es clonar el repositorio con Git:
 ```bash
+git clone https://github.com/Cibervanon/viryl-local-studio.git
+cd viryl-local-studio
+```
+*(Si solo quieres probarlo sin Git, también puedes pulsar **Code → Download ZIP** en GitHub y descomprimirlo.)*
+
+### 2. Instala y comprueba todo
+Haz doble clic en **`instalar.bat`**. El script comprueba `Node.js`, instala las dependencias `npm`, revisa `ffmpeg`, `yt-dlp` y Python, y te ofrece instalar **`faster-whisper`** (opcional, para letras con IA local).
+
+### 3. Abre Viryl Local Studio
+Haz doble clic en **`iniciar.bat`**. Se inicia el servidor local y se abre automáticamente **`http://localhost:3456`** en tu navegador.
+
+### Instalación manual (Windows / macOS / Linux)
+```bash
+git clone https://github.com/Cibervanon/viryl-local-studio.git
+cd viryl-local-studio
 npm install
 pip install faster-whisper   # opcional: letras con IA local
 npm start
 ```
+
+---
+
+## 🔄 Cómo actualizar
+
+Si instalaste el proyecto con `git clone`, tienes actualización en **1 clic**:
+
+1. Pulsa el botón **`↻ Actualizar`** en la barra superior de la app.
+2. Si hay cambios nuevos en GitHub, el botón mostrará el número de actualizaciones disponibles (ej. `↻ Actualizar (2)`) y te enseñará el resumen de cambios.
+3. Confirma y la app ejecutará `git pull --ff-only` automáticamente (y `npm install` si cambió `package.json`), **sin tocar tus archivos de `data/`**.
+4. Si hubo cambios de servidor, cierra y vuelve a abrir **`iniciar.bat`**.
+
+*(También puedes actualizar manualmente ejecutando `git pull` en la carpeta del proyecto.)*
 
 ---
 
