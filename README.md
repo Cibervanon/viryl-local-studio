@@ -1,93 +1,117 @@
+<div align="center">
+
+<img src="screenshots/brand/logo-viryl-mark-512.png" width="76" alt="Viryl Local Studio" />
+
 # Viryl Local Studio
 
-Estudio local para crear **videos musicales verticales 9:16 (1080×1920 MP4)** con cortes al beat, letras sincronizadas palabra a palabra, reacción visual al ritmo y exportación directa desde el navegador. Todo corre en tu equipo: sin cuentas, sin nube y sin coste por exportación.
+**Estudio local para crear vídeos musicales verticales 9:16 (1080×1920 MP4) con cortes al beat, letras IA palabra a palabra, auto-encuadre para anime/acción y exportación exacta frame a frame.**
 
-> Hecho para editar promos musicales a partir de una canción (local o de YouTube) y un clip de video (local o de YouTube).
+![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?style=flat-square&logo=node.js&logoColor=white)
+![FFmpeg](https://img.shields.io/badge/FFmpeg-7%2B-007808?style=flat-square&logo=ffmpeg&logoColor=white)
+![Whisper](https://img.shields.io/badge/faster--whisper-Local%20AI-8b5cf6?style=flat-square)
+![License](https://img.shields.io/badge/Coste-%240%20%C2%B7%20100%25%20Local-0a84ff?style=flat-square)
 
-## ✨ Funcionalidades
+[📘 Guía completa](docs/GUIA.md) · [🚀 Instalación rápida](#-instalación-en-1-clic-windows) · [✨ Características](#-características) · [📁 Estructura](#-estructura-del-proyecto)
 
-- **Flujo en 4 pasos**: Canción → Clips y Cortes → Estilo y Letras → Exportar, con vista previa 9:16 siempre visible.
-- **Importación de YouTube** con `yt-dlp` (recorte por inicio/fin, audio o video) y **detección automática de cookies** del navegador (Chrome, Edge, Brave, Firefox, Opera…) con alternativa de `cookies.txt` manual desde la propia interfaz.
-- **Cortes inteligentes al beat**: patrones `Automático`, `Build & Drop`, `Sincopado`, `Cinematográfico`, `Al beat fijo` y `Tap-to-Cut` manual (tecla `C`).
-- **Video único sin repeticiones**: detecta cambios de escena (`ffmpeg`) y salta a momentos distintos del mismo video en cada corte, sin frames negros.
-- **Letras con IA local (0 €)**: transcripción con `faster-whisper` o alineación forzada de la letra pegada, con tiempos a nivel de palabra. Modos de visualización: Auto, 1 Palabra, Karaoke (3-4 palabras) y Frase entera; palabras clicables para ajustar tiempos y Tap-Sync palabra a palabra.
-- **16 presets virales opcionales** (o modo libre sin preset), 14 estilos de texto, gancho (hook) editable y outro con portada.
-- **Efectos reactivos al beat**: Bass Pump (auto, cada beat, en cada corte o marcado por ti con la tecla `B`), RGB Split, Glow, Impact Shake, Vignette Pulse, barras de audio, vinilo, halo e imagen/logo que late al ritmo.
-- **Exportación MP4 1080×1920** renderizada en tiempo real en el navegador y convertida con `ffmpeg`.
+<br />
 
-## 🧰 Requisitos
+![Viryl Local Studio](screenshots/web/desktop/01-hero-1920x1080.webp)
 
-| Herramienta | Versión probada | Para qué |
-| --- | --- | --- |
-| Node.js | 24+ (usa `node:sqlite`) | Servidor Express y app web |
-| yt-dlp | 2026.12+ | Importar audio/video de YouTube |
-| ffmpeg / ffprobe | 7+ (probado 9.0) | Recortes, escenas y exportación MP4 |
-| Python | 3.11+ (probado 3.14) | Letras con IA local |
-| faster-whisper | 1.2+ | Transcripción/alineación de letras |
+</div>
 
-```bash
-pip install faster-whisper
-```
+---
 
-## 🚀 Instalación y uso
+## 📸 Vista previa
 
+> Capturas reales incluidas en `docs/screenshots/` (cómo actualizarlas en [`docs/screenshots/README.md`](docs/screenshots/README.md)). El paquete completo de imágenes de producto está en [`screenshots/`](screenshots/INVENTARIO.md).
+
+| Paso 1 · Canción y Drop Finder | Paso 2 · Clips y Cortes |
+| :---: | :---: |
+| ![Paso 1 - Canción](docs/screenshots/01-cancion.png) | ![Paso 2 - Clips y Cortes](docs/screenshots/02-clips-cortes.png) |
+
+| Paso 3 · Estilo, FX y Letras IA | Paso 4 · Plantillas y Exportación MP4 |
+| :---: | :---: |
+| ![Paso 3 - Estilo y Letras](docs/screenshots/03-estilo-letras.png) | ![Paso 4 - Exportar MP4](docs/screenshots/04-exportar.png) |
+
+---
+
+## ✨ Características
+
+- **Interfaz limpia estilo Apple** en 4 pasos (`Canción` → `Clips y Cortes` → `Estilo y Letras` → `Exportar`), vista previa 9:16 siempre visible, guía de zona segura Reels/TikTok y **filtros rápidos** en el paso 3 (`Todo`, `Presets`, `Tipografía`, `FX & Color`, `Latido`).
+- **Exportación MP4 1080×1920 exacta frame a frame**: render determinista sin lag ni cortes congelados con `ffmpeg` (CFR, duración exacta, **Audio Fade In/Out**), **previsualización MP4** dentro del modal y botón **Cancelar**.
+- **Letras con IA local (`faster-whisper`)**:
+  - Transcripción desde cero o alineación exacta de tu letra pegada palabra a palabra.
+  - **Ocultado automático en silencios** y pausas largas.
+  - **Edición por bloque** sin romper el resto (`▶ Ir`, `⏱ Re-marcar bloque`, `−0.1s` / `+0.1s`, `✨ IA` solo para ese bloque).
+  - **6 animaciones de entrada** (`Pop`, `Subir suave`, `Fundido`, `Zoom + Blur`, `Slam`, `Giro`), **color de palabra activa** (Karaoke) y exportación **`.SRT` / `.LRC`**.
+- **Auto-encuadre para peleas de anime y acción (`🎯 Auto-encuadre`)**: analiza con `ffmpeg` el centro del movimiento horizontal para encuadrar personajes en 9:16.
+- **Cortes y FX reactivos al ritmo**: patrones musicales, Tap-to-Cut (`C`), **Bass Pump** con sliders de **Fuerza** y **Caída**, `Zoom + Tilt`, `Flash al golpe`, RGB Split, Glow, Shake, Vignette Pulse y transiciones (`Whip Pan`, `Zoom Through`, `Fade`).
+- **Productividad local**:
+  - **Drop Finder** (`🎯 Sugerir 3 mejores trozos`).
+  - **Mis plantillas guardadas** para reutilizar configuraciones entre canciones.
+  - **Biblioteca de archivos recientes** (`data/uploads/`).
+  - **Deshacer / Rehacer** (`Ctrl+Z` / `Ctrl+Y`), **Auto-guardado** en navegador, **Limpieza de temporales** y botón **`↻ Actualizar`** por Git.
+- **Importación de YouTube** con `yt-dlp` y soporte de cookies de navegador / `cookies.txt`.
+
+---
+
+## 🚀 Instalación en 1 clic (Windows)
+
+1. Descarga o clona el repositorio.
+2. Ejecuta **`instalar.bat`** (verifica Node.js, instala dependencias `npm`, comprueba `ffmpeg`, `yt-dlp`, Python y ofrece instalar `faster-whisper`).
+3. Ejecuta **`iniciar.bat`** para arrancar el servidor y abrir **http://localhost:3456** automáticamente.
+
+### Instalación manual (Windows / Mac / Linux)
 ```bash
 npm install
+pip install faster-whisper   # opcional: letras con IA local
 npm start
 ```
 
-Abre **http://localhost:3456** en el navegador.
+---
 
-1. **Canción**: sube un MP3/WAV/M4A/FLAC o pega una URL de YouTube. Se analizan BPM, energía y drop.
-2. **Clips y Cortes**: sube videos/fotos o importa un clip de YouTube, elige el patrón de cortes (o marca los tuyos con `C`) y usa `✨ Auto-momentos` para detectar escenas.
-3. **Estilo y Letras**: elige preset (o ninguno), estilo de texto, modo de letras, y sincroniza la letra con IA local (o pega la tuya exacta).
-4. **Exportar**: descarga el MP4 vertical 1080×1920 listo para Reels, TikTok o Shorts.
+## 🧰 Requisitos
 
-### 🍪 Cookies de YouTube
+| Herramienta | Recomendado | Uso |
+| --- | --- | --- |
+| **Node.js** | 24+ | Servidor Express y app web |
+| **ffmpeg / ffprobe** | 7+ (probado 9.0) | Exportación MP4, escenas y auto-encuadre |
+| **yt-dlp** | 2026.12+ | Importación desde YouTube |
+| **Python + faster-whisper** | Python 3.11+ / FW 1.2+ | Letras con IA local (opcional) |
 
-La app intenta leer automáticamente las cookies de tu navegador para saltar la verificación anti-bot de YouTube. Si tu navegador usa cifrado no compatible (Chrome/Edge recientes con App-Bound `v20`), exporta un `cookies.txt` desde `youtube.com` con tu sesión iniciada (extensión tipo *Get cookies.txt LOCALLY*) y súbelo en el panel **«🍪 Cookies de YouTube»** del paso 1.
+---
 
-Las cookies se guardan solo en `data/cookies/` de tu equipo y nunca se suben a ningún sitio.
+## 📁 Estructura del proyecto
 
-## 📁 Estructura
-
+```text
+viryl-local-studio/
+├── instalar.bat                 # Instalador fácil en 1 clic (Windows)
+├── iniciar.bat                  # Lanzador rápido (Windows)
+├── package.json
+├── docs/
+│   ├── GUIA.md                  # Guía paso a paso en español
+│   └── screenshots/             # Capturas reales para GitHub
+├── server/
+│   ├── index.js                 # Express + limpieza automática de temporales
+│   ├── routes/
+│   │   ├── media.js             # Uploads, biblioteca, recortes, escenas y auto-encuadre
+│   │   ├── youtube.js           # Importación YouTube con cookies
+│   │   ├── lyrics.js            # IA local (faster-whisper)
+│   │   ├── export.js            # Exportación frame-a-frame + Fade In/Out con ffmpeg
+│   │   └── update.js            # Comprobar/aplicar actualizaciones con git
+│   ├── utils/                   # Utilidades de procesos y cookies
+│   └── scripts/transcribe_lyrics.py
+├── public/
+│   ├── index.html               # UI en 4 pasos
+│   ├── styles/                  # Estética dark glass estilo Apple
+│   └── js/                      # Renderer, exporter, audio, lyrics, presets, main
+└── data/                        # Uploads, exports y cookies locales (ignorado por git)
 ```
-server/
-  index.js                 Servidor Express + /api/health
-  routes/
-    media.js               Subida de archivos, escenas (highlights) y recortes
-    youtube.js             Importación de YouTube con estrategias de cookies
-    lyrics.js              Transcripción / alineación con faster-whisper
-    export.js              Conversión WebM → MP4 con ffmpeg
-  utils/
-    tools.js               Utilidades de procesos y validación
-    cookies.js             Detección de navegadores/perfiles y cookies.txt
-  scripts/
-    transcribe_lyrics.py   IA local (faster-whisper)
-public/
-  index.html               Interfaz en 4 pasos
-  styles/                  Tema oscuro y estilos de texto
-  js/
-    main.js                Controlador principal
-    renderer.js            Render de frames en canvas (video, FX, letras)
-    audio.js               Análisis de audio y cortes inteligentes
-    lyrics.js              Edición y tiempos de letras
-    presets.js             Presets virales y estilos de texto
-    variations.js          Variaciones y valores por defecto
-    exporter.js            Captura WebM y exportación MP4
-    media.js               Carga de clips y API
-    ytCookies.js           Panel de cookies de YouTube
-data/                      Subidas, exportaciones y cookies locales (ignorado por git)
-```
+
+---
 
 ## 🔒 Privacidad
 
-- Todo el procesamiento (análisis de audio, IA de letras, exportación) ocurre en tu máquina.
-- `data/` (canciones, videos, exportaciones y cookies) está en `.gitignore` y no se publica.
-- No hay telemetría ni servicios externos obligatorios: solo se contacta con YouTube cuando tú importas una URL.
+Todo el procesamiento corre **100% en tu ordenador**. La carpeta `data/` (canciones, vídeos, exportaciones y cookies) está en `.gitignore` y nunca se sube a GitHub.
 
-## ⚠️ Notas
-
-- La IA local descarga el modelo `base` de `faster-whisper` la primera vez (se cachea en tu equipo).
-- El primer render de exportación es en tiempo real: un video de 30 s tarda aproximadamente 30 s + conversión.
-- Usa solo contenido con derechos que te permitan publicarlo.
+> Consulta la **[Guía completa (`docs/GUIA.md`)](docs/GUIA.md)** para trucos de encuadre anime, cookies de YouTube, atajos de teclado y solución de problemas.

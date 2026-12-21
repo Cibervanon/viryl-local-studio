@@ -157,6 +157,31 @@ export function serializeLyricsToLrc(timedLines) {
     .join('\n');
 }
 
+export function serializeLyricsToSrt(timedLines, totalDuration = 15) {
+  const fmt = (sec) => {
+    const s = Math.max(0, Number(sec) || 0);
+    const hrs = String(Math.floor(s / 3600)).padStart(2, '0');
+    const mins = String(Math.floor((s % 3600) / 60)).padStart(2, '0');
+    const secs = String(Math.floor(s % 60)).padStart(2, '0');
+    const ms = String(Math.round((s % 1) * 1000)).padStart(3, '0');
+    return `${hrs}:${mins}:${secs},${ms}`;
+  };
+  const src = timedLines || [];
+  return src
+    .map((line, i) => {
+      const start = Math.max(0, Number(line.time) || 0);
+      const lastWord = Array.isArray(line.words) && line.words.length ? line.words[line.words.length - 1] : null;
+      const nextStart = i + 1 < src.length ? Number(src[i + 1].time) : totalDuration;
+      const endCandidate =
+        lastWord && Number.isFinite(Number(lastWord.end))
+          ? Math.min(nextStart, Number(lastWord.end) + 0.25)
+          : Math.min(nextStart, start + 3.0);
+      const end = Math.max(start + 0.25, endCandidate);
+      return `${i + 1}\n${fmt(start)} --> ${fmt(end)}\n${line.text || ''}`;
+    })
+    .join('\n\n');
+}
+
 export function hasWordLevelTimings(timedLines) {
   return (timedLines || []).some((l) => Array.isArray(l.words) && l.words.length > 0);
 }
@@ -262,23 +287,50 @@ export function getActiveLyricState(timedLines, t, totalDuration = 15) {
       if (line.words[i].time <= t + 0.03) wIdx = i;
       else break;
     }
-    const wordAge = Math.max(0, t - line.words[wIdx].time);
+
+    const activeWordObj = line.words[wIdx];
+    const lastWordObj = line.words[line.words.length - 1];
+    const nextWordObj = wIdx + 1 < line.words.length ? line.words[wIdx + 1] : null;
+
+    // Hide during silence AFTER the last word of the line finishes
+    const lastEnd = Number.isFinite(Number(lastWordObj?.end)) ? Number(lastWordObj.end) : null;
+    if (lastEnd !== null && t > lastEnd + 0.55) {
+      return null;
+    }
+    // Fallback if no explicit `end` timestamps: hide during long gaps between lines
+    if (lastEnd === null && nextStart - lastWordObj.time > 2.8 && t > lastWordObj.time + 1.65) {
+      return null;
+    }
+
+    // Hide during a noticeable pause/silence BETWEEN two words in the same line
+    const curEnd = Number.isFinite(Number(activeWordObj?.end)) ? Number(activeWordObj.end) : null;
+    if (nextWordObj && curEnd !== null && nextWordObj.time - curEnd > 0.9 && t > curEnd + 0.45) {
+      return null;
+    }
+
+    const wordAge = Math.max(0, t - activeWordObj.time);
     return {
       index: idx,
       text: line.text,
       words: line.words.map((w) => w.word),
       activeWordIndex: wIdx,
-      activeWord: line.words[wIdx].word,
+      activeWord: activeWordObj.word,
       wordAge,
       lineAge: elapsedInLine,
       isWordSynced: true,
     };
   }
 
-  // Smooth word interpolation across line duration
+  // Fallback for lines without word timings: hide on long instrumental gaps
   const words = line.text.split(/\s+/).filter(Boolean);
   if (words.length === 0) return null;
-  const wordDur = lineDur / words.length;
+  if (lineDur > 3.6 && elapsedInLine > Math.max(2.2, words.length * 0.55 + 0.8)) {
+    return null;
+  }
+
+  // Smooth word interpolation across line duration
+  const effectiveDur = Math.min(lineDur, Math.max(1.2, words.length * 0.65));
+  const wordDur = effectiveDur / words.length;
   const wIdx = Math.min(words.length - 1, Math.floor(elapsedInLine / Math.max(0.08, wordDur)));
   const wordAge = Math.max(0, elapsedInLine - wIdx * wordDur);
 

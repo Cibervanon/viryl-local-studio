@@ -232,6 +232,132 @@ router.post('/highlights', async (req, res) => {
   }
 });
 
+router.post('/smart-focus', async (req, res) => {
+  try {
+    const { filename, startSec = 0, endSec } = req.body || {};
+    const safeName = path.basename(String(filename || ''));
+    if (!safeName) return res.status(400).json({ error: 'Archivo inválido.' });
+    const srcPath = path.join(UPLOADS_DIR, safeName);
+    await fs.access(srcPath);
+
+    // Probe duration
+    const probe = await runCommand(
+      'ffprobe',
+      ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', srcPath],
+      { timeout: 15000 }
+    );
+    const totalDur = Math.max(0.5, Number(probe.stdout.trim()) || 10);
+    const tStart = Math.max(0, Math.min(totalDur - 0.5, Number(startSec) || 0));
+    const tEnd = endSec && Number(endSec) > tStart + 0.5 ? Math.min(totalDur, Number(endSec)) : Math.min(totalDur, tStart + 30);
+    const span = Math.max(0.5, tEnd - tStart);
+
+    // Extract low-res raw grayscale frames at 2 fps (max 40 frames) to compute horizontal action centroid
+    const W = 64;
+    const H = 36;
+    const fps = Math.max(0.5, Math.min(2, 24 / span));
+    const ffArgs = [
+      '-v', 'error',
+      '-ss', tStart.toFixed(2),
+      '-t', span.toFixed(2),
+      '-i', srcPath,
+      '-vf', `fps=${fps.toFixed(2)},scale=${W}:${H},format=gray`,
+      '-f', 'rawvideo',
+      '-pix_fmt', 'gray',
+      'pipe:1',
+    ];
+
+    const { spawn } = await import('node:child_process');
+    const rawBuf = await new Promise((resolve, reject) => {
+      const chunks = [];
+      const child = spawn('ffmpeg', ffArgs, { windowsHide: true });
+      const timer = setTimeout(() => {
+        child.kill('SIGKILL');
+        reject(new Error('Tiempo de espera agotado analizando encuadre.'));
+      }, 25000);
+      child.stdout.on('data', (c) => chunks.push(c));
+      child.on('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      child.on('close', () => {
+        clearTimeout(timer);
+        resolve(Buffer.concat(chunks));
+      });
+    });
+
+    const frameSize = W * H;
+    const frameCount = Math.floor(rawBuf.length / frameSize);
+    if (frameCount < 2) {
+      return res.json({ focalX: 50, zoom: 1.0, confidence: 0, message: 'Encuadre centrado (video muy corto).' });
+    }
+
+    // Sum horizontal motion energy (frame-to-frame diff + mild edge weight)
+    let weightedX = 0;
+    let totalWeight = 0;
+    const colEnergy = new Float64Array(W);
+
+    for (let f = 1; f < frameCount; f++) {
+      const prevOff = (f - 1) * frameSize;
+      const curOff = f * frameSize;
+      for (let y = 2; y < H - 2; y++) {
+        const rowOff = y * W;
+        for (let x = 1; x < W - 1; x++) {
+          const diff = Math.abs(rawBuf[curOff + rowOff + x] - rawBuf[prevOff + rowOff + x]);
+          const edge = Math.abs(rawBuf[curOff + rowOff + x + 1] - rawBuf[curOff + rowOff + x - 1]) * 0.25;
+          const e = diff + edge;
+          if (e > 8) {
+            colEnergy[x] += e;
+          }
+        }
+      }
+    }
+
+    for (let x = 0; x < W; x++) {
+      // Slight center bias so balanced wide shots stay nicely centered
+      const centerBias = 1 - Math.abs(x / (W - 1) - 0.5) * 0.35;
+      const w = colEnergy[x] * centerBias;
+      weightedX += (x / (W - 1)) * w;
+      totalWeight += w;
+    }
+
+    const rawFocal = totalWeight > 0 ? (weightedX / totalWeight) * 100 : 50;
+    // Clamp gently to avoid extreme edge cropping (12..88%)
+    const focalX = Math.round(Math.max(12, Math.min(88, rawFocal)));
+    const confidence = totalWeight > 0 ? Math.min(1, totalWeight / (frameCount * W * H * 18)) : 0;
+
+    res.json({
+      focalX,
+      confidence: Number(confidence.toFixed(2)),
+      framesAnalyzed: frameCount,
+      message: `Encuadre de acción detectado en ${focalX}% horizontal (${frameCount} muestras).`,
+    });
+  } catch (err) {
+    res.status(500).json({ error: (err.stderr || err.message || 'No se pudo calcular el auto-encuadre.').slice(0, 350) });
+  }
+});
+
+router.post('/cleanup', async (_req, res) => {
+  try {
+    const entries = await fs.readdir(UPLOADS_DIR, { withFileTypes: true });
+    let removed = 0;
+    let freedBytes = 0;
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const name = entry.name;
+      if (name.endsWith('.part') || name.endsWith('.ytdl') || name.startsWith('_tmp_lyrics_')) {
+        const target = path.join(UPLOADS_DIR, name);
+        const st = await fs.stat(target).catch(() => null);
+        await fs.unlink(target).catch(() => {});
+        if (st) freedBytes += st.size;
+        removed++;
+      }
+    }
+    res.json({ ok: true, removed, freedBytes });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 router.delete('/:filename', async (req, res) => {
   try {
     const safeName = path.basename(req.params.filename || '');

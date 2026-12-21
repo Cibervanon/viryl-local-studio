@@ -1,5 +1,6 @@
 import express from 'express';
 import path from 'node:path';
+import fs from 'node:fs/promises';
 import {
   ROOT_DIR,
   UPLOADS_DIR,
@@ -12,11 +13,41 @@ import mediaRouter from './routes/media.js';
 import youtubeRouter from './routes/youtube.js';
 import exportRouter from './routes/export.js';
 import lyricsRouter from './routes/lyrics.js';
+import updateRouter from './routes/update.js';
+
+async function cleanupTempArtifacts() {
+  let removed = 0;
+  for (const dir of [UPLOADS_DIR, EXPORTS_DIR]) {
+    try {
+      const entries = await fs.readdir(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        const name = entry.name;
+        if (entry.isDirectory() && name.startsWith('_frames_')) {
+          await fs.rm(path.join(dir, name), { recursive: true, force: true }).catch(() => {});
+          removed++;
+        } else if (
+          entry.isFile() &&
+          (name.endsWith('.part') || name.endsWith('.ytdl') || name.startsWith('_tmp_lyrics_'))
+        ) {
+          await fs.unlink(path.join(dir, name)).catch(() => {});
+          removed++;
+        }
+      }
+    } catch {
+      // ignore missing dir
+    }
+  }
+  return removed;
+}
 
 const PORT = Number(process.env.PORT) || 3456;
 
 async function start() {
   await ensureDataDirs();
+  const cleaned = await cleanupTempArtifacts();
+  if (cleaned > 0) {
+    console.log(`  Limpieza: ${cleaned} archivo(s)/carpeta(s) temporal(es) eliminado(s).`);
+  }
 
   const ytdlpBin = await resolveYtDlpPath();
   const [ytdlp, ffmpeg, whisper] = await Promise.all([
@@ -43,6 +74,7 @@ async function start() {
   app.use('/api/youtube', youtubeRouter);
   app.use('/api/export', exportRouter);
   app.use('/api/lyrics', lyricsRouter);
+  app.use('/api/update', updateRouter);
 
   app.use((err, _req, res, _next) => {
     res.status(500).json({ error: err?.message || 'Error interno del servidor.' });

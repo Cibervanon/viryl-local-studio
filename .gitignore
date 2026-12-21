@@ -26,6 +26,9 @@ models/
 .env.*
 *.local
 
+# Grafo de codigo Graphify (generado)
+graphify-out/
+
 # Exportaciones y temporales
 *.mp4
 *.mp3
@@ -34,6 +37,12 @@ models/
 *.lrc.bak
 .tmp/
 *.log
+
+# Renders pesados / duplicados locales de screenshots
+screenshots/preview-9x16/
+screenshots/app-store/
+screenshots/google-play/
+screenshots/raw/
 
 # Sistema / editor
 .DS_Store

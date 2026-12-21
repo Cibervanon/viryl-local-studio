@@ -22,6 +22,7 @@ import {
   parseImportedLyricsFile,
   distributeLyricTimes,
   serializeLyricsToLrc,
+  serializeLyricsToSrt,
   hasWordLevelTimings,
   splitLongLyricLines,
   ensureLineWordTimings,
@@ -84,7 +85,10 @@ const state = {
     active: false,
     lineIndex: 0,
     wordIndex: 0,
+    singleBlockOnly: false,
+    targetLineIndex: -1,
   },
+  overlayObjectUrl: null,
 };
 
 function rebuildClipsMap() {
@@ -96,7 +100,28 @@ function getActiveVariation() {
   return state.variations[state.activeVariationIndex] || state.variations[0];
 }
 
+let _beatInfoCacheKey = '';
+let _beatInfoCacheVal = null;
+let _waveformDirty = true;
+let _lastTimecodeText = '';
+let _lastScrubVal = -1;
+let _lastHighlightedLine = -1;
+let _lastHighlightedWord = -1;
+
+function invalidateBeatCache() {
+  _beatInfoCacheKey = '';
+  _waveformDirty = true;
+}
+
 function getBeatInfo() {
+  const manualKey = (state.audio.manualCuts || []).join(',');
+  const analysisKey = audioEngine.segmentAnalysis
+    ? `${audioEngine.segmentAnalysis.dropTime}|${audioEngine.segmentAnalysis.onsets?.length || 0}|${audioEngine.segmentAnalysis.durationSec}`
+    : 'none';
+  const key = `${state.audio.durationSec}|${state.audio.bpm}|${state.audio.beatStep}|${state.audio.beatOffset}|${state.audio.cutPattern}|${manualKey}|${analysisKey}`;
+  if (key === _beatInfoCacheKey && _beatInfoCacheVal) {
+    return _beatInfoCacheVal;
+  }
   const info = computeSmartCuts({
     duration: state.audio.durationSec,
     bpm: state.audio.bpm,
@@ -106,10 +131,12 @@ function getBeatInfo() {
     manualCuts: state.audio.manualCuts,
     analysis: audioEngine.segmentAnalysis,
   });
-  return {
+  _beatInfoCacheKey = key;
+  _beatInfoCacheVal = {
     ...info,
     getEnergyAt: (t) => audioEngine.getEnergyAt(t),
   };
+  return _beatInfoCacheVal;
 }
 
 // DOM Refs
@@ -327,7 +354,9 @@ function renderMoodboards() {
   for (const mb of state.moodboards) {
     const pill = document.createElement('div');
     pill.className = 'moodboard-pill';
-    pill.innerHTML = `<span>${mb.name} (${mb.clipIds.length})</span>`;
+    const labelSpan = document.createElement('span');
+    labelSpan.textContent = `${mb.name} (${mb.clipIds.length})`;
+    pill.appendChild(labelSpan);
     pill.addEventListener('click', () => {
       const validIds = mb.clipIds.filter((id) => state.clipsById.has(id));
       if (validIds.length === 0) {
@@ -365,7 +394,9 @@ function renderVariationsStrip() {
 
     const top = document.createElement('div');
     top.className = 'variation-top';
-    top.innerHTML = `<span>Aa ${v.label}</span>`;
+    const vLabel = document.createElement('span');
+    vLabel.textContent = `Aa ${v.label}`;
+    top.appendChild(vLabel);
 
     if (state.variations.length > 1) {
       const del = document.createElement('button');
@@ -420,21 +451,30 @@ function renderLyricsEditor() {
 
 function renderTimedLinesList() {
   const container = $('timedLinesList');
+  const prevScroll = container.scrollTop;
   container.innerHTML = '';
+  _lastHighlightedLine = -1;
+  _lastHighlightedWord = -1;
+
   if (state.lyrics.length === 0) {
-    container.innerHTML = '<p class="hint-text">Sin letras aún. Pulsa <b>✨ Generar letras</b> arriba o añade una línea manual.</p>';
+    container.innerHTML = '<p class="hint-text">Sin letras aún. Pulsa <b>✨ Transcribir con IA</b> arriba, importa un archivo o añade una línea manual.</p>';
     return;
   }
+
   state.lyrics.forEach((line, idx) => {
     const row = document.createElement('div');
     row.className = 'lyric-card-row';
+    row.dataset.lineIdx = String(idx);
+    if (state.tapSync.active && state.tapSync.singleBlockOnly && state.tapSync.targetLineIndex === idx) {
+      row.classList.add('is-editing');
+    }
 
     const top = document.createElement('div');
     top.className = 'lyric-card-top';
 
     const timeInput = document.createElement('input');
     timeInput.type = 'number';
-    timeInput.step = '0.1';
+    timeInput.step = '0.05';
     timeInput.min = '0';
     timeInput.value = String(line.time);
     timeInput.title = 'Segundo de entrada';
@@ -446,6 +486,7 @@ function renderTimedLinesList() {
         state.lyrics[idx].words = state.lyrics[idx].words.map((w) => ({
           ...w,
           time: Math.max(0, Number((w.time + delta).toFixed(2))),
+          ...(Number.isFinite(w.end) ? { end: Math.max(0, Number((w.end + delta).toFixed(2))) } : {}),
         }));
       }
       state.lyrics.sort((a, b) => a.time - b.time);
@@ -457,9 +498,17 @@ function renderTimedLinesList() {
     textInput.value = line.text;
     textInput.placeholder = 'Frase...';
     textInput.addEventListener('change', () => {
-      state.lyrics[idx].text = textInput.value.trim();
-      delete state.lyrics[idx].words;
-      ensureLineWordTimings(state.lyrics, state.audio.durationSec);
+      const newText = textInput.value.trim();
+      const newTokens = newText.split(/\s+/).filter(Boolean);
+      const curLine = state.lyrics[idx];
+      curLine.text = newText;
+      // Preserve exact word timestamps if the user only fixed a typo (same word count)!
+      if (Array.isArray(curLine.words) && curLine.words.length === newTokens.length) {
+        curLine.words = curLine.words.map((w, wi) => ({ ...w, word: newTokens[wi] }));
+      } else {
+        delete curLine.words;
+        ensureLineWordTimings(state.lyrics, state.audio.durationSec);
+      }
       renderLyricsEditor();
     });
 
@@ -476,7 +525,7 @@ function renderTimedLinesList() {
     delBtn.type = 'button';
     delBtn.className = 'lyric-row-del';
     delBtn.textContent = '×';
-    delBtn.title = 'Eliminar línea';
+    delBtn.title = 'Eliminar bloque';
     delBtn.addEventListener('click', () => {
       state.lyrics.splice(idx, 1);
       renderLyricsEditor();
@@ -487,6 +536,76 @@ function renderTimedLinesList() {
     top.appendChild(tag);
     top.appendChild(delBtn);
     row.appendChild(top);
+
+    // Per-block precision controls (jump, re-sync ONLY this block, nudge ±0.1s)
+    const actionsRow = document.createElement('div');
+    actionsRow.className = 'lyric-block-actions';
+
+    const idxTag = document.createElement('span');
+    idxTag.className = 'lyric-block-idx';
+    idxTag.textContent = `#${idx + 1}`;
+    actionsRow.appendChild(idxTag);
+
+    const jumpBtn = document.createElement('button');
+    jumpBtn.type = 'button';
+    jumpBtn.className = 'lyric-mini-btn';
+    jumpBtn.textContent = '▶ Ir';
+    jumpBtn.title = 'Saltar a este bloque y reproducir desde 0.35s antes';
+    jumpBtn.addEventListener('click', () => {
+      const target = Math.max(0, Number(line.time) - 0.35);
+      state.playback.currentTime = target;
+      startPlayback();
+    });
+    actionsRow.appendChild(jumpBtn);
+
+    const resyncBtn = document.createElement('button');
+    resyncBtn.type = 'button';
+    resyncBtn.className = 'lyric-mini-btn accent';
+    resyncBtn.textContent = '⏱ Re-marcar bloque';
+    resyncBtn.title = 'Re-marcar palabra a palabra SOLO este bloque (sin tocar los demás)';
+    resyncBtn.addEventListener('click', () => startTapSync(idx));
+    actionsRow.appendChild(resyncBtn);
+
+    const shiftBlock = (delta) => {
+      const cur = state.lyrics[idx];
+      const nextLineT = Math.max(0, Number((cur.time + delta).toFixed(2)));
+      const applied = nextLineT - cur.time;
+      cur.time = nextLineT;
+      if (Array.isArray(cur.words)) {
+        cur.words = cur.words.map((w) => ({
+          ...w,
+          time: Math.max(0, Number((w.time + applied).toFixed(2))),
+          ...(Number.isFinite(w.end) ? { end: Math.max(0, Number((w.end + applied).toFixed(2))) } : {}),
+        }));
+      }
+      renderLyricsEditor();
+    };
+
+    const minusBtn = document.createElement('button');
+    minusBtn.type = 'button';
+    minusBtn.className = 'lyric-mini-btn';
+    minusBtn.textContent = '−0.1s';
+    minusBtn.title = 'Adelantar todo este bloque 0.1s';
+    minusBtn.addEventListener('click', () => shiftBlock(-0.1));
+    actionsRow.appendChild(minusBtn);
+
+    const plusBtn = document.createElement('button');
+    plusBtn.type = 'button';
+    plusBtn.className = 'lyric-mini-btn';
+    plusBtn.textContent = '+0.1s';
+    plusBtn.title = 'Retrasar todo este bloque 0.1s';
+    plusBtn.addEventListener('click', () => shiftBlock(0.1));
+    actionsRow.appendChild(plusBtn);
+
+    const aiBlockBtn = document.createElement('button');
+    aiBlockBtn.type = 'button';
+    aiBlockBtn.className = 'lyric-mini-btn';
+    aiBlockBtn.textContent = '✨ IA';
+    aiBlockBtn.title = 'Re-sincronizar SOLO este bloque con Whisper IA local';
+    aiBlockBtn.addEventListener('click', () => resyncSingleBlockWithAi(idx, aiBlockBtn));
+    actionsRow.appendChild(aiBlockBtn);
+
+    row.appendChild(actionsRow);
 
     // Interactive clickable word pills: click any word while song plays to stamp its exact second!
     const nextLineT = idx + 1 < state.lyrics.length ? state.lyrics[idx + 1].time : state.audio.durationSec;
@@ -508,7 +627,11 @@ function renderTimedLinesList() {
         const pill = document.createElement('button');
         pill.type = 'button';
         pill.className = 'word-pill';
-        pill.innerHTML = `<span>${Number(wObj.time).toFixed(2)}s</span> ${wObj.word}`;
+        pill.dataset.wordIdx = String(wIdx);
+        const timeSpan = document.createElement('span');
+        timeSpan.textContent = `${Number(wObj.time).toFixed(2)}s`;
+        pill.appendChild(timeSpan);
+        pill.appendChild(document.createTextNode(` ${wObj.word}`));
         pill.title = 'Haz clic para marcar esta palabra en el segundo actual del reproductor';
         pill.addEventListener('click', () => {
           ensureLineWordTimings(state.lyrics, state.audio.durationSec);
@@ -517,10 +640,10 @@ function renderTimedLinesList() {
           if (wIdx === 0) {
             state.lyrics[idx].time = nowT;
           }
-          // Smoothly push subsequent words in the same line if they are earlier than nowT
+          // Smoothly push subsequent words in the same block if they are earlier than nowT
           for (let k = wIdx + 1; k < state.lyrics[idx].words.length; k++) {
             if (state.lyrics[idx].words[k].time <= state.lyrics[idx].words[k - 1].time) {
-              state.lyrics[idx].words[k].time = Number((state.lyrics[idx].words[k - 1].time + 0.25).toFixed(2));
+              state.lyrics[idx].words[k].time = Number((state.lyrics[idx].words[k - 1].time + 0.18).toFixed(2));
             }
           }
           renderLyricsEditor();
@@ -533,6 +656,49 @@ function renderTimedLinesList() {
 
     container.appendChild(row);
   });
+
+  container.scrollTop = prevScroll;
+}
+
+function updateLiveLyricHighlight(t) {
+  if (!state.lyrics.length) return;
+  const list = $('timedLinesList');
+  if (!list || list.offsetParent === null) return;
+
+  let activeLi = -1;
+  for (let i = 0; i < state.lyrics.length; i++) {
+    if (state.lyrics[i].time <= t + 0.03) activeLi = i;
+    else break;
+  }
+
+  let activeWi = -1;
+  if (activeLi >= 0) {
+    const line = state.lyrics[activeLi];
+    if (Array.isArray(line.words) && line.words.length > 0) {
+      for (let i = 0; i < line.words.length; i++) {
+        if (line.words[i].time <= t + 0.03) activeWi = i;
+        else break;
+      }
+    }
+  }
+
+  if (activeLi === _lastHighlightedLine && activeWi === _lastHighlightedWord) return;
+  _lastHighlightedLine = activeLi;
+  _lastHighlightedWord = activeWi;
+
+  list.querySelectorAll('.lyric-card-row.is-active').forEach((el) => el.classList.remove('is-active'));
+  list.querySelectorAll('.word-pill.is-active').forEach((el) => el.classList.remove('is-active'));
+
+  if (activeLi >= 0) {
+    const row = list.querySelector(`.lyric-card-row[data-line-idx="${activeLi}"]`);
+    if (row) {
+      row.classList.add('is-active');
+      if (activeWi >= 0) {
+        const pill = row.querySelector(`.word-pill[data-word-idx="${activeWi}"]`);
+        if (pill) pill.classList.add('is-active');
+      }
+    }
+  }
 }
 
 function syncUiFromVariation() {
@@ -592,16 +758,37 @@ function syncUiFromVariation() {
     b.classList.toggle('active', Boolean(v.activePreset) && b.dataset.genre === v.activePreset);
   });
 
-  // Sync Lyric Display Mode
+  // Sync Lyric Display Mode & Entrance Animation
   document.querySelectorAll('#lyricDisplayModeGroup button').forEach((b) => {
     b.classList.toggle('active', b.dataset.ldmode === (v.lyricDisplayMode || 'auto'));
   });
+  if ($('selectLyricEntrance')) {
+    $('selectLyricEntrance').value = v.lyricEntrance || 'pop';
+  }
+  if ($('selectClipTransition')) {
+    $('selectClipTransition').value = v.clipTransition || 'none';
+  }
+  if ($('inputHighlightColor') && v.lyricHighlightColor) {
+    $('inputHighlightColor').value = v.lyricHighlightColor;
+  }
+  const fi = Number(v.audioFadeIn) || 0;
+  const fo = Number(v.audioFadeOut ?? 0.6);
+  if ($('inputAudioFadeIn')) $('inputAudioFadeIn').value = String(fi);
+  if ($('audioFadeInVal')) $('audioFadeInVal').textContent = `${fi.toFixed(1)}s`;
+  if ($('inputAudioFadeOut')) $('inputAudioFadeOut').value = String(fo);
+  if ($('audioFadeOutVal')) $('audioFadeOutVal').textContent = `${fo.toFixed(1)}s`;
 
   // Sync Beat-Reactive FX & Visual Overlays
   if ($('selectReactiveFx')) $('selectReactiveFx').value = v.reactiveFx || 'bass-pump';
   const rInt = v.reactiveIntensity ?? 55;
   if ($('inputReactiveIntensity')) $('inputReactiveIntensity').value = String(rInt);
   if ($('reactiveIntensityVal')) $('reactiveIntensityVal').textContent = `${rInt}%`;
+  const bpStr = v.bassPumpStrength ?? 100;
+  if ($('inputBassPumpStrength')) $('inputBassPumpStrength').value = String(bpStr);
+  if ($('bassPumpStrengthVal')) $('bassPumpStrengthVal').textContent = `${bpStr}%`;
+  const bpDec = Number(v.bassPumpDecay) || 0.42;
+  if ($('inputBassPumpDecay')) $('inputBassPumpDecay').value = String(bpDec);
+  if ($('bassPumpDecayVal')) $('bassPumpDecayVal').textContent = `${bpDec.toFixed(2)}s`;
   syncBassPumpUi();
 
   const bOv = v.beatOverlay || 'none';
@@ -708,11 +895,12 @@ function syncBassPumpUi() {
   const v = getActiveVariation();
   const fx = v.reactiveFx || 'bass-pump';
   const mode = v.bassPumpMode || 'auto';
-  $('bassPumpTimingField')?.classList.toggle('hidden', fx !== 'bass-pump');
+  const usesTiming = fx === 'bass-pump' || fx === 'zoom-tilt' || fx === 'flash-beat';
+  $('bassPumpTimingField')?.classList.toggle('hidden', !usesTiming);
   document.querySelectorAll('#bassPumpModeGroup button').forEach((b) => {
     b.classList.toggle('active', b.dataset.bpmode === mode);
   });
-  $('bassPumpManualBox')?.classList.toggle('hidden', !(fx === 'bass-pump' && mode === 'manual'));
+  $('bassPumpManualBox')?.classList.toggle('hidden', !(usesTiming && mode === 'manual'));
   renderBassPumpChips();
 }
 
@@ -738,6 +926,7 @@ function addBassPumpMarkAtPlayhead() {
 }
 
 function renderBeatTicks() {
+  invalidateBeatCache();
   const container = $('beatTicks');
   container.innerHTML = '';
   const { cuts, dropTime } = getBeatInfo();
@@ -785,6 +974,7 @@ function updateAudioRangeUi() {
     audioEngine.analyzeSegment(start, dur);
   }
 
+  invalidateBeatCache();
   renderBeatTicks();
   const { cuts, dropTime } = getBeatInfo();
   drawWaveform(
@@ -924,17 +1114,27 @@ function animationLoop(now) {
     }
   }
 
-  $('scrubBar').value = String(state.playback.currentTime);
-  $('timecode').textContent = `${formatTime(state.playback.currentTime)} / ${formatTime(state.audio.durationSec)}`;
+  const curT = state.playback.currentTime;
+  if (Math.abs(curT - _lastScrubVal) > 0.015) {
+    _lastScrubVal = curT;
+    $('scrubBar').value = String(curT);
+    const tc = `${formatTime(curT)} / ${formatTime(state.audio.durationSec)}`;
+    if (tc !== _lastTimecodeText) {
+      _lastTimecodeText = tc;
+      $('timecode').textContent = tc;
+    }
+    updateLiveLyricHighlight(curT);
+  }
 
-  if (audioEngine.peaks.length > 0) {
+  if (audioEngine.peaks.length > 0 && (state.playback.playing || _waveformDirty)) {
+    _waveformDirty = false;
     drawWaveform(
       waveformCanvas,
       audioEngine.peaks,
       state.audio.totalDuration,
       state.audio.startSec,
       state.audio.durationSec,
-      state.playback.currentTime,
+      curT,
       beatInfo.cuts,
       beatInfo.dropTime
     );
@@ -943,27 +1143,39 @@ function animationLoop(now) {
   requestAnimationFrame(animationLoop);
 }
 
-// Tap-to-Sync
-// Tap-Sync (Word-by-Word interactive stamping!)
+// Tap-to-Sync (Word-by-Word interactive stamping — full song OR single block!)
 function updateTapSyncPreviewLabel() {
   const line = state.lyrics[state.tapSync.lineIndex];
   const word = line?.words?.[state.tapSync.wordIndex];
   if (!line || !word) return;
-  $('tapNextLinePreview').textContent = `Línea ${state.tapSync.lineIndex + 1} · Palabra ${state.tapSync.wordIndex + 1}/${line.words.length}: "${word.word}"`;
+  const scopeTag = state.tapSync.singleBlockOnly ? `[Solo bloque #${state.tapSync.targetLineIndex + 1}] ` : '';
+  $('tapNextLinePreview').textContent = `${scopeTag}Línea ${state.tapSync.lineIndex + 1} · Palabra ${state.tapSync.wordIndex + 1}/${line.words.length}: "${word.word}"`;
 }
 
-function startTapSync() {
+function startTapSync(onlyLineIndex = null) {
   if (state.lyrics.length === 0) {
     showToast('Escribe o genera letras primero.');
     return;
   }
   ensureLineWordTimings(state.lyrics, state.audio.durationSec);
+  const singleBlock = Number.isInteger(onlyLineIndex) && onlyLineIndex >= 0 && onlyLineIndex < state.lyrics.length;
   state.tapSync.active = true;
-  state.tapSync.lineIndex = 0;
+  state.tapSync.singleBlockOnly = singleBlock;
+  state.tapSync.targetLineIndex = singleBlock ? onlyLineIndex : -1;
+  state.tapSync.lineIndex = singleBlock ? onlyLineIndex : 0;
   state.tapSync.wordIndex = 0;
+
   $('tapSyncPanel').classList.remove('hidden');
   updateTapSyncPreviewLabel();
-  state.playback.currentTime = 0;
+
+  if (singleBlock) {
+    const startAt = Math.max(0, Number(state.lyrics[onlyLineIndex].time) - 0.6);
+    state.playback.currentTime = startAt;
+    showToast(`Re-marcando solo el bloque #${onlyLineIndex + 1} — pulsa Espacio en cada palabra`);
+  } else {
+    state.playback.currentTime = 0;
+  }
+  renderTimedLinesList();
   startPlayback();
 }
 
@@ -985,6 +1197,11 @@ function stampTapSyncLine() {
   // Advance to next word or next line
   if (wi + 1 < line.words.length) {
     state.tapSync.wordIndex = wi + 1;
+  } else if (state.tapSync.singleBlockOnly) {
+    stopTapSync();
+    renderLyricsEditor();
+    showToast(`¡Bloque #${li + 1} re-marcado!`);
+    return;
   } else {
     state.tapSync.lineIndex = li + 1;
     state.tapSync.wordIndex = 0;
@@ -1002,7 +1219,10 @@ function stampTapSyncLine() {
 
 function stopTapSync() {
   state.tapSync.active = false;
+  state.tapSync.singleBlockOnly = false;
+  state.tapSync.targetLineIndex = -1;
   $('tapSyncPanel').classList.add('hidden');
+  renderTimedLinesList();
 }
 
 // Clip Trimmer & Framing Modal
@@ -1077,16 +1297,202 @@ function closeClipTrimmer() {
   $('clipTrimModal').classList.add('hidden');
 }
 
-// Export Modal Flow
+// Re-align ONLY one lyric block with local Whisper AI
+async function resyncSingleBlockWithAi(idx, btn) {
+  const line = state.lyrics[idx];
+  if (!line) return;
+  if (!state.audio.filename) {
+    showToast('Sube o importa una canción en el Paso 1 primero.');
+    return;
+  }
+  const nextLine = state.lyrics[idx + 1];
+  const relStart = Math.max(0, Number(line.time) - 0.5);
+  const relEnd = Math.min(
+    state.audio.durationSec,
+    nextLine ? Number(nextLine.time) + 0.5 : state.audio.durationSec
+  );
+  const sliceDur = Math.max(2, relEnd - relStart);
+  const prevText = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '…';
+  }
+  try {
+    const res = await fetch('/api/lyrics/transcribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        audioFilename: state.audio.filename,
+        startSec: state.audio.startSec + relStart,
+        durationSec: sliceDur,
+        language: $('selectAiLang')?.value || 'auto',
+        modelSize: $('selectAiModel')?.value || 'base',
+        vocalBoost: true,
+        userLyrics: line.text,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'No se pudo re-sincronizar el bloque.');
+    const allWords = [];
+    for (const l of data.lines || []) {
+      if (Array.isArray(l.words)) {
+        for (const w of l.words) allWords.push(w);
+      }
+    }
+    if (!allWords.length) {
+      throw new Error('No se detectaron palabras claras en ese bloque.');
+    }
+    const shifted = allWords.map((w) => ({
+      ...w,
+      time: Number((relStart + Number(w.time || 0)).toFixed(2)),
+      ...(Number.isFinite(Number(w.end)) ? { end: Number((relStart + Number(w.end)).toFixed(2)) } : {}),
+    }));
+    state.lyrics[idx] = {
+      time: shifted[0].time,
+      text: shifted.map((w) => w.word).join(' '),
+      words: shifted,
+    };
+    renderLyricsEditor();
+    scheduleAutoSave();
+    showToast(`✨ Bloque #${idx + 1} re-sincronizado con IA`);
+  } catch (err) {
+    showToast(err.message || 'Error al re-sincronizar el bloque.');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prevText || '✨ IA';
+    }
+  }
+}
+
+// Auto-save lightweight project state to localStorage
+const AUTOSAVE_KEY = 'viryl_autosave_v1';
+let _autoSaveTimer = null;
+function scheduleAutoSave() {
+  clearTimeout(_autoSaveTimer);
+  _autoSaveTimer = setTimeout(() => {
+    try {
+      const payload = {
+        savedAt: Date.now(),
+        audioSettings: {
+          durationSec: state.audio.durationSec,
+          bpm: state.audio.bpm,
+          beatStep: state.audio.beatStep,
+          beatOffset: state.audio.beatOffset,
+          cutPattern: state.audio.cutPattern,
+          manualCuts: state.audio.manualCuts,
+        },
+        lyrics: state.lyrics,
+        variations: state.variations.map((v) => ({ ...v })),
+        activeVariationIndex: state.activeVariationIndex,
+      };
+      localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(payload));
+    } catch {
+      // ignore quota errors
+    }
+  }, 500);
+}
+
+function restoreAutoSave() {
+  try {
+    const raw = localStorage.getItem(AUTOSAVE_KEY);
+    if (!raw) return;
+    const data = JSON.parse(raw);
+    if (Array.isArray(data.lyrics) && data.lyrics.length > 0) {
+      state.lyrics = data.lyrics;
+    }
+    if (Array.isArray(data.variations) && data.variations.length > 0) {
+      state.variations = data.variations;
+      state.activeVariationIndex = Math.max(
+        0,
+        Math.min(state.variations.length - 1, Number(data.activeVariationIndex) || 0)
+      );
+    }
+    if (data.audioSettings) {
+      Object.assign(state.audio, data.audioSettings);
+    }
+  } catch {
+    // ignore corrupt cache
+  }
+}
+
+// Check / apply local git updates
+async function checkForAppUpdates(interactive = false) {
+  const btn = $('btnCheckUpdate');
+  if (btn && interactive) {
+    btn.disabled = true;
+    btn.textContent = '↻ Buscando…';
+  }
+  try {
+    const res = await fetch('/api/update/check');
+    const data = await res.json();
+    if (data.updateAvailable) {
+      if (btn) {
+        btn.textContent = `↻ Actualizar (${data.behind})`;
+        btn.title = `${data.message}. Haz clic para actualizar.`;
+      }
+      if (interactive) {
+        const ok = confirm(
+          `Hay ${data.behind} actualización(es) nueva(s):\n${data.latestSummary || ''}\n\n¿Actualizar ahora con git pull?`
+        );
+        if (ok) {
+          showToast('Actualizando proyecto…');
+          const applyRes = await fetch('/api/update/apply', { method: 'POST' });
+          const applyData = await applyRes.json();
+          if (!applyRes.ok) throw new Error(applyData.error || 'No se pudo actualizar.');
+          showToast('¡Actualizado! Reinicia npm start si hubo cambios de servidor.');
+          if (btn) btn.textContent = '↻ Actualizar';
+        }
+      }
+    } else {
+      if (btn) {
+        btn.textContent = '↻ Actualizar';
+        btn.title = data.message || 'Sin actualizaciones disponibles';
+      }
+      if (interactive) showToast(data.message || 'Ya estás en la última versión.');
+    }
+  } catch (err) {
+    if (interactive) showToast(err.message || 'No se pudo buscar actualizaciones.');
+    if (btn) btn.textContent = '↻ Actualizar';
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+// Export Modal Flow (with inline MP4 preview + Cancel button)
+let activeExportAbort = null;
+
+function stopExportPreviews() {
+  const resultsEl = $('exportResults');
+  if (!resultsEl) return;
+  resultsEl.querySelectorAll('video').forEach((vid) => {
+    try {
+      vid.pause();
+      vid.currentTime = 0;
+      vid.removeAttribute('src');
+      vid.load();
+    } catch {}
+  });
+}
+
+function closeExportModal() {
+  stopExportPreviews();
+  $('exportModal')?.classList.add('hidden');
+}
+
 async function runExport(variationsToExport) {
   stopPlayback();
+  stopExportPreviews();
   const modal = $('exportModal');
   const bar = $('exportProgressBar');
   const resultsEl = $('exportResults');
   const closeBtn = $('btnCloseExportModal');
+  const cancelBtn = $('btnCancelExport');
 
+  activeExportAbort = new AbortController();
   modal.classList.remove('hidden');
   closeBtn.classList.add('hidden');
+  cancelBtn?.classList.remove('hidden');
   resultsEl.innerHTML = '';
   bar.style.width = '2%';
 
@@ -1095,6 +1501,9 @@ async function runExport(variationsToExport) {
 
   try {
     for (let i = 0; i < total; i++) {
+      if (activeExportAbort.signal.aborted) {
+        throw Object.assign(new Error('Exportación cancelada.'), { name: 'AbortError' });
+      }
       const v = variationsToExport[i];
       $('exportModalTitle').textContent =
         total > 1 ? `Exportando variación ${i + 1} de ${total} (Aa ${v.label})…` : `Exportando MP4 1080×1920…`;
@@ -1110,6 +1519,7 @@ async function runExport(variationsToExport) {
         },
         variation: v,
         beatInfo,
+        signal: activeExportAbort.signal,
         onProgress: (pct, text) => {
           const globalPct = Math.round(((i + pct / 100) / total) * 100);
           bar.style.width = `${globalPct}%`;
@@ -1119,18 +1529,48 @@ async function runExport(variationsToExport) {
 
       const row = document.createElement('div');
       row.className = 'export-result-row';
+
+      const head = document.createElement('div');
+      head.className = 'export-result-head';
       const mb = (result.size / (1024 * 1024)).toFixed(2);
-      row.innerHTML = `<span>Aa ${v.label} · ${mb} MB</span><a class="btn btn-primary btn-sm" href="${result.downloadUrl}" download>Descargar MP4</a>`;
+      const infoSpan = document.createElement('span');
+      const durTxt = Number.isFinite(result.duration) ? ` · ${result.duration.toFixed(1)}s` : '';
+      infoSpan.textContent = `Aa ${v.label}${durTxt} · ${mb} MB`;
+      const dlLink = document.createElement('a');
+      dlLink.className = 'btn btn-primary btn-sm';
+      dlLink.href = result.downloadUrl;
+      dlLink.setAttribute('download', result.filename || '');
+      dlLink.textContent = 'Descargar MP4';
+      head.appendChild(infoSpan);
+      head.appendChild(dlLink);
+
+      const previewVid = document.createElement('video');
+      previewVid.className = 'export-result-preview';
+      previewVid.src = result.url;
+      previewVid.controls = true;
+      previewVid.loop = true;
+      previewVid.playsInline = true;
+      previewVid.preload = 'metadata';
+
+      row.appendChild(head);
+      row.appendChild(previewVid);
       resultsEl.appendChild(row);
     }
 
     $('exportModalTitle').textContent = total > 1 ? `¡${total} videos MP4 listos!` : '¡Video MP4 listo!';
-    $('exportModalDesc').textContent = 'Guardados en data/exports/ y listos para descargar.';
+    $('exportModalDesc').textContent = 'Revisa la previsualización abajo o descarga tu MP4 (guardado en data/exports/).';
     bar.style.width = '100%';
   } catch (err) {
-    $('exportModalTitle').textContent = 'Error al exportar';
-    $('exportModalDesc').textContent = err.message || 'Ocurrió un fallo durante la exportación.';
+    if (err?.name === 'AbortError') {
+      $('exportModalTitle').textContent = 'Exportación cancelada';
+      $('exportModalDesc').textContent = 'Se han limpiado los frames temporales.';
+    } else {
+      $('exportModalTitle').textContent = 'Error al exportar';
+      $('exportModalDesc').textContent = err.message || 'Ocurrió un fallo durante la exportación.';
+    }
   } finally {
+    activeExportAbort = null;
+    cancelBtn?.classList.add('hidden');
     closeBtn.classList.remove('hidden');
   }
 }
@@ -1666,7 +2106,59 @@ function bindEvents() {
     btn.addEventListener('click', () => {
       getActiveVariation().lyricDisplayMode = btn.dataset.ldmode;
       syncUiFromVariation();
+      scheduleAutoSave();
     });
+  });
+
+  $('selectLyricEntrance')?.addEventListener('change', (e) => {
+    pushUndoSnapshot();
+    getActiveVariation().lyricEntrance = e.target.value;
+    scheduleAutoSave();
+  });
+  $('selectClipTransition')?.addEventListener('change', (e) => {
+    pushUndoSnapshot();
+    getActiveVariation().clipTransition = e.target.value;
+    scheduleAutoSave();
+  });
+  $('inputHighlightColor')?.addEventListener('input', (e) => {
+    getActiveVariation().lyricHighlightColor = e.target.value;
+    scheduleAutoSave();
+  });
+  $('btnClearHighlightColor')?.addEventListener('click', () => {
+    pushUndoSnapshot();
+    getActiveVariation().lyricHighlightColor = '';
+    scheduleAutoSave();
+    showToast('Color de palabra activa desactivado');
+  });
+  $('inputAudioFadeIn')?.addEventListener('input', (e) => {
+    const val = Math.max(0, Number(e.target.value) || 0);
+    getActiveVariation().audioFadeIn = val;
+    if ($('audioFadeInVal')) $('audioFadeInVal').textContent = `${val.toFixed(1)}s`;
+    scheduleAutoSave();
+  });
+  $('inputAudioFadeOut')?.addEventListener('input', (e) => {
+    const val = Math.max(0, Number(e.target.value) || 0);
+    getActiveVariation().audioFadeOut = val;
+    if ($('audioFadeOutVal')) $('audioFadeOutVal').textContent = `${val.toFixed(1)}s`;
+    scheduleAutoSave();
+  });
+  $('btnExportSrt')?.addEventListener('click', () => {
+    if (!state.lyrics.length) {
+      showToast('No hay letras para exportar.');
+      return;
+    }
+    const content = serializeLyricsToSrt(state.lyrics, state.audio.durationSec);
+    downloadTextFile(`${(state.audio.name || 'viryl_letras').replace(/\.[^.]+$/, '')}.srt`, content, 'text/plain;charset=utf-8');
+    showToast('Subtítulos .SRT descargados');
+  });
+  $('btnExportLrc')?.addEventListener('click', () => {
+    if (!state.lyrics.length) {
+      showToast('No hay letras para exportar.');
+      return;
+    }
+    const content = serializeLyricsToLrc(state.lyrics);
+    downloadTextFile(`${(state.audio.name || 'viryl_letras').replace(/\.[^.]+$/, '')}.lrc`, content, 'text/plain;charset=utf-8');
+    showToast('Letra .LRC descargada');
   });
 
   $('btnClearPreset')?.addEventListener('click', () => {
@@ -1769,6 +2261,20 @@ function bindEvents() {
     const val = Number(e.target.value) || 0;
     getActiveVariation().reactiveIntensity = val;
     $('reactiveIntensityVal').textContent = `${val}%`;
+    scheduleAutoSave();
+  });
+  $('inputBassPumpStrength')?.addEventListener('input', (e) => {
+    const val = Number(e.target.value);
+    const safeVal = Number.isFinite(val) ? val : 100;
+    getActiveVariation().bassPumpStrength = safeVal;
+    $('bassPumpStrengthVal').textContent = `${safeVal}%`;
+    scheduleAutoSave();
+  });
+  $('inputBassPumpDecay')?.addEventListener('input', (e) => {
+    const val = Number(e.target.value) || 0.42;
+    getActiveVariation().bassPumpDecay = val;
+    $('bassPumpDecayVal').textContent = `${val.toFixed(2)}s`;
+    scheduleAutoSave();
   });
   document.querySelectorAll('#bassPumpModeGroup button').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -1809,7 +2315,12 @@ function bindEvents() {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
+      if (state.overlayObjectUrl) {
+        URL.revokeObjectURL(state.overlayObjectUrl);
+        state.overlayObjectUrl = null;
+      }
       const url = URL.createObjectURL(file);
+      state.overlayObjectUrl = url;
       const img = await loadImageElement(url);
       state.beatOverlayImage = img;
       state.beatOverlayImageName = file.name;
@@ -1875,10 +2386,12 @@ function bindEvents() {
       activeVariationIndex: state.activeVariationIndex,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const objUrl = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
+    a.href = objUrl;
     a.download = `viryl_project_${Date.now()}.json`;
     a.click();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
     showToast('Proyecto guardado');
   });
 
@@ -1916,11 +2429,35 @@ function bindEvents() {
     }
   });
 
-  // Exports
+  // Exports & Cleanup & Updates
   $('btnExportCurrent').addEventListener('click', () => runExport([getActiveVariation()]));
   $('btnExportCurrentMain')?.addEventListener('click', () => runExport([getActiveVariation()]));
   $('btnExportBatch').addEventListener('click', () => runExport(state.variations));
-  $('btnCloseExportModal').addEventListener('click', () => $('exportModal').classList.add('hidden'));
+  $('btnCancelExport')?.addEventListener('click', () => {
+    if (activeExportAbort) activeExportAbort.abort();
+  });
+  $('btnCloseExportModal').addEventListener('click', closeExportModal);
+  $('exportModal')?.addEventListener('click', (e) => {
+    if (e.target === $('exportModal') && !activeExportAbort) {
+      closeExportModal();
+    }
+  });
+  $('btnCheckUpdate')?.addEventListener('click', () => checkForAppUpdates(true));
+  $('btnCleanupTemp')?.addEventListener('click', async () => {
+    try {
+      const res = await fetch('/api/media/cleanup', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Error limpiando temporales.');
+      const mb = ((data.freedBytes || 0) / (1024 * 1024)).toFixed(2);
+      showToast(
+        data.removed > 0
+          ? `🧹 ${data.removed} temporal(es) borrado(s) (${mb} MB liberados)`
+          : '🧹 Todo limpio: no había archivos temporales'
+      );
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
 
   // Clip Trimmer Modal events
   $('btnCloseTrimModal').addEventListener('click', closeClipTrimmer);
@@ -1998,7 +2535,315 @@ function bindEvents() {
   });
 }
 
+// Helper: download text file (.srt / .lrc)
+function downloadTextFile(filename, content, mime = 'text/plain;charset=utf-8') {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// Undo / Redo History (lyrics + cuts + active variation settings)
+const _undoStack = [];
+const _redoStack = [];
+const MAX_UNDO = 30;
+
+function captureUndoSnapshot() {
+  return JSON.stringify({
+    lyrics: state.lyrics,
+    manualCuts: state.audio.manualCuts,
+    variation: getActiveVariation(),
+  });
+}
+
+function updateUndoButtons() {
+  if ($('btnUndo')) $('btnUndo').disabled = _undoStack.length === 0;
+  if ($('btnRedo')) $('btnRedo').disabled = _redoStack.length === 0;
+}
+
+function pushUndoSnapshot() {
+  const snap = captureUndoSnapshot();
+  if (_undoStack.length > 0 && _undoStack[_undoStack.length - 1] === snap) return;
+  _undoStack.push(snap);
+  if (_undoStack.length > MAX_UNDO) _undoStack.shift();
+  _redoStack.length = 0;
+  updateUndoButtons();
+}
+
+function applyUndoSnapshot(raw) {
+  try {
+    const snap = JSON.parse(raw);
+    if (Array.isArray(snap.lyrics)) state.lyrics = snap.lyrics;
+    if (Array.isArray(snap.manualCuts)) state.audio.manualCuts = snap.manualCuts;
+    if (snap.variation && state.variations[state.activeVariationIndex]) {
+      state.variations[state.activeVariationIndex] = { ...snap.variation };
+    }
+    invalidateBeatCache();
+    syncUiFromVariation();
+    renderLyricsEditor();
+    renderManualCutChips();
+    renderBeatTicks();
+    scheduleAutoSave();
+  } catch {}
+}
+
+function undoLastChange() {
+  if (!_undoStack.length) return;
+  _redoStack.push(captureUndoSnapshot());
+  applyUndoSnapshot(_undoStack.pop());
+  updateUndoButtons();
+  showToast('↩ Cambio deshecho');
+}
+
+function redoLastChange() {
+  if (!_redoStack.length) return;
+  _undoStack.push(captureUndoSnapshot());
+  applyUndoSnapshot(_redoStack.pop());
+  updateUndoButtons();
+  showToast('↪ Cambio rehecho');
+}
+
+// Drop Finder: suggest 3 high-energy candidate segments from loaded waveform
+function runDropFinder() {
+  const listEl = $('dropCandidatesList');
+  if (!listEl) return;
+  listEl.innerHTML = '';
+  const peaks = audioEngine.peaks;
+  const total = audioEngine.duration || 0;
+  const winDur = Math.max(5, Number(state.audio.durationSec) || 15);
+  if (!peaks || !peaks.length || total <= winDur + 1) {
+    showToast('Carga una canción más larga que la duración elegida para buscar trozos.');
+    return;
+  }
+
+  const samplesPerSec = peaks.length / total;
+  const winSamples = Math.max(1, Math.round(winDur * samplesPerSec));
+  const stepSamples = Math.max(1, Math.round(1.5 * samplesPerSec));
+  const scored = [];
+  for (let i = 0; i <= peaks.length - winSamples; i += stepSamples) {
+    let sum = 0;
+    let peakMax = 0;
+    for (let j = i; j < i + winSamples; j++) {
+      sum += peaks[j];
+      if (peaks[j] > peakMax) peakMax = peaks[j];
+    }
+    const avg = sum / winSamples;
+    const score = avg * 0.72 + peakMax * 0.28;
+    scored.push({ startSec: Math.round((i / samplesPerSec) * 2) / 2, score });
+  }
+  scored.sort((a, b) => b.score - a.score);
+
+  const chosen = [];
+  for (const cand of scored) {
+    if (chosen.every((c) => Math.abs(c.startSec - cand.startSec) >= Math.max(8, winDur * 0.6))) {
+      chosen.push(cand);
+    }
+    if (chosen.length >= 3) break;
+  }
+
+  const labels = ['🔥 Drop pico', '⚡ Estribillo', '🎬 Alternativa'];
+  chosen.forEach((c, idx) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-ghost btn-sm';
+    btn.textContent = `${labels[idx] || 'Trozo'} (${formatShortTime(c.startSec)})`;
+    btn.addEventListener('click', () => {
+      state.audio.startSec = Math.max(0, Math.min(total - winDur, c.startSec));
+      if ($('inputStartSec')) $('inputStartSec').value = String(state.audio.startSec);
+      updateAudioRangeUi();
+      showToast(`Segmento movido a ${formatShortTime(state.audio.startSec)}`);
+    });
+    listEl.appendChild(btn);
+  });
+}
+
+// Recent Uploads Library (reuse or delete files in data/uploads/)
+async function loadRecentLibrary() {
+  const listEl = $('recentLibraryList');
+  if (!listEl) return;
+  listEl.textContent = 'Cargando…';
+  try {
+    const res = await fetch('/api/media/list');
+    const data = await res.json();
+    const items = Array.isArray(data.items) ? data.items : [];
+    listEl.innerHTML = '';
+    if (!items.length) {
+      const empty = document.createElement('span');
+      empty.className = 'hint-text';
+      empty.textContent = 'No hay archivos guardados aún.';
+      listEl.appendChild(empty);
+      return;
+    }
+    for (const item of items.slice(0, 30)) {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border:1px solid var(--border);border-radius:8px;font-size:12px;';
+      const mb = ((item.size || 0) / (1024 * 1024)).toFixed(1);
+      const nameSpan = document.createElement('span');
+      nameSpan.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;';
+      const icon = item.kind === 'audio' ? '🎵' : item.kind === 'video' ? '🎬' : '🖼';
+      nameSpan.textContent = `${icon} ${item.originalName} (${mb} MB)`;
+      nameSpan.title = item.originalName;
+
+      const actions = document.createElement('span');
+      actions.style.cssText = 'display:flex;gap:4px;flex-shrink:0;';
+
+      const useBtn = document.createElement('button');
+      useBtn.type = 'button';
+      useBtn.className = 'btn btn-secondary btn-sm';
+      useBtn.textContent = 'Usar';
+      useBtn.addEventListener('click', async () => {
+        try {
+          if (item.kind === 'audio') {
+            await loadTrackFromServerItem(item);
+            showToast(`Canción cargada: ${item.originalName}`);
+          } else {
+            const clip = await buildClipFromServerItem(item);
+            if (!state.clips.some((c) => c.id === clip.id)) state.clips.unshift(clip);
+            rebuildClipsMap();
+            const v = getActiveVariation();
+            if (!v.clipIds.includes(clip.id)) v.clipIds.push(clip.id);
+            renderClipsGrid();
+            renderVariationsStrip();
+            showToast(`Clip añadido: ${item.originalName}`);
+          }
+        } catch (err) {
+          showToast(err.message || 'No se pudo cargar el archivo.');
+        }
+      });
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn btn-ghost btn-sm';
+      delBtn.textContent = '×';
+      delBtn.title = 'Borrar de data/uploads/';
+      delBtn.addEventListener('click', async () => {
+        if (!confirm(`¿Borrar "${item.originalName}" del disco?`)) return;
+        await fetch(`/api/media/${encodeURIComponent(item.filename)}`, { method: 'DELETE' });
+        loadRecentLibrary();
+        showToast('Archivo eliminado');
+      });
+
+      actions.appendChild(useBtn);
+      actions.appendChild(delBtn);
+      row.appendChild(nameSpan);
+      row.appendChild(actions);
+      listEl.appendChild(row);
+    }
+  } catch {
+    listEl.textContent = 'Error cargando biblioteca.';
+  }
+}
+
+// Saved User Presets / Templates (reusable across songs)
+const USER_PRESETS_KEY = 'viryl_user_presets_v1';
+function loadUserPresets() {
+  try {
+    const raw = localStorage.getItem(USER_PRESETS_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveUserPresets(list) {
+  try {
+    localStorage.setItem(USER_PRESETS_KEY, JSON.stringify(list));
+  } catch {}
+}
+
+function renderUserPresets() {
+  const listEl = $('userPresetsList');
+  if (!listEl) return;
+  const presets = loadUserPresets();
+  listEl.innerHTML = '';
+  if (!presets.length) {
+    const empty = document.createElement('span');
+    empty.className = 'hint-text';
+    empty.style.margin = '0';
+    empty.textContent = 'Guarda tu estilo, FX, latido, animaciones y fade para reutilizarlos en cualquier canción.';
+    listEl.appendChild(empty);
+    return;
+  }
+  presets.forEach((p, idx) => {
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'display:inline-flex;align-items:center;border:1px solid var(--border);border-radius:8px;overflow:hidden;';
+
+    const applyBtn = document.createElement('button');
+    applyBtn.type = 'button';
+    applyBtn.className = 'btn btn-ghost btn-sm';
+    applyBtn.textContent = p.name;
+    applyBtn.addEventListener('click', () => {
+      pushUndoSnapshot();
+      const v = getActiveVariation();
+      Object.assign(v, p.config);
+      syncUiFromVariation();
+      scheduleAutoSave();
+      showToast(`Plantilla aplicada: ${p.name}`);
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn btn-ghost btn-sm';
+    delBtn.textContent = '×';
+    delBtn.title = 'Eliminar plantilla';
+    delBtn.addEventListener('click', () => {
+      const next = loadUserPresets().filter((_, i) => i !== idx);
+      saveUserPresets(next);
+      renderUserPresets();
+    });
+
+    wrap.appendChild(applyBtn);
+    wrap.appendChild(delBtn);
+    listEl.appendChild(wrap);
+  });
+}
+
+// Auto-focus action center for anime fights / horizontal clips
+async function runSmartFocusForActiveTrim() {
+  if (!editingClip || editingClip.kind !== 'video' || !editingClip.filename) {
+    showToast('El auto-encuadre funciona con videos subidos/importados.');
+    return;
+  }
+  const btn = $('btnSmartFocusClip');
+  const prev = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Analizando…';
+  }
+  try {
+    const res = await fetch('/api/media/smart-focus', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        filename: editingClip.filename,
+        startSec: Number($('inputClipTrimStart')?.value) || 0,
+        endSec: Number($('inputClipTrimEnd')?.value) || undefined,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'No se pudo detectar el encuadre.');
+    const fx = Number(data.focalX) || 50;
+    if ($('inputClipFocalX')) $('inputClipFocalX').value = String(fx);
+    if ($('clipFocalXVal')) $('clipFocalXVal').textContent = `${fx}%`;
+    editingClip.focalX = fx;
+    showToast(`🎯 ${data.message}`);
+  } catch (err) {
+    showToast(err.message || 'Error en auto-encuadre.');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prev || '🎯 Auto-encuadre';
+    }
+  }
+}
+
 // Init
+restoreAutoSave();
 initGenreGrid();
 initStylesGrid();
 syncCutPatternUi();
@@ -2007,8 +2852,103 @@ renderLyricsEditor();
 renderClipsGrid();
 renderMoodboards();
 renderVariationsStrip();
+renderUserPresets();
 updateAudioRangeUi();
 bindEvents();
+$('btnUndo')?.addEventListener('click', undoLastChange);
+$('btnRedo')?.addEventListener('click', redoLastChange);
+$('btnDropFinder')?.addEventListener('click', runDropFinder);
+$('btnRefreshLibrary')?.addEventListener('click', loadRecentLibrary);
+$('recentLibraryDrawer')?.addEventListener('toggle', (e) => {
+  if (e.target.open) loadRecentLibrary();
+});
+$('btnSmartFocusClip')?.addEventListener('click', runSmartFocusForActiveTrim);
+$('btnSaveUserPreset')?.addEventListener('click', () => {
+  const name = prompt('Nombre para guardar esta configuración:', 'Mi estilo viral');
+  if (!name || !name.trim()) return;
+  const v = getActiveVariation();
+  const config = {
+    textStyle: v.textStyle,
+    textColor: v.textColor,
+    invert: v.invert,
+    textScale: v.textScale,
+    lyricDisplayMode: v.lyricDisplayMode,
+    lyricEntrance: v.lyricEntrance,
+    lyricHighlightColor: v.lyricHighlightColor,
+    beatFx: v.beatFx,
+    clipTransition: v.clipTransition,
+    reactiveFx: v.reactiveFx,
+    reactiveIntensity: v.reactiveIntensity,
+    bassPumpMode: v.bassPumpMode,
+    bassPumpStrength: v.bassPumpStrength,
+    bassPumpDecay: v.bassPumpDecay,
+    beatOverlay: v.beatOverlay,
+    beatOverlayPos: v.beatOverlayPos,
+    beatOverlayScale: v.beatOverlayScale,
+    colorLook: v.colorLook,
+    cinematicBars: v.cinematicBars,
+    filmGrain: v.filmGrain,
+    hookStyle: v.hookStyle,
+    hookPos: v.hookPos,
+    hookScale: v.hookScale,
+    audioFadeIn: v.audioFadeIn,
+    audioFadeOut: v.audioFadeOut,
+  };
+  const list = loadUserPresets();
+  list.push({ name: name.trim(), config });
+  saveUserPresets(list);
+  renderUserPresets();
+  showToast(`💾 Plantilla "${name.trim()}" guardada`);
+});
+
+// Quick filter pills inside Step 3 (#sub-vibe) for instant Apple-clean navigation
+document.querySelectorAll('#vibeFilterPills .quick-filter-pill').forEach((pill) => {
+  pill.addEventListener('click', () => {
+    const target = pill.dataset.vfilter || 'all';
+    document.querySelectorAll('#vibeFilterPills .quick-filter-pill').forEach((p) => {
+      p.classList.toggle('active', p === pill);
+    });
+    document.querySelectorAll('#sub-vibe > section.card[data-vgroup]').forEach((card) => {
+      card.classList.toggle('hidden', target !== 'all' && card.dataset.vgroup !== target);
+    });
+  });
+});
+
+window.addEventListener('keydown', (e) => {
+  const tag = (e.target?.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+    e.preventDefault();
+    if (e.shiftKey) redoLastChange();
+    else undoLastChange();
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+    e.preventDefault();
+    redoLastChange();
+  }
+});
 initYoutubeCookies();
 checkServerHealth();
+checkForAppUpdates(false);
+// Periodic light autosave on changes
+window.addEventListener('beforeunload', () => {
+  try {
+    localStorage.setItem(
+      AUTOSAVE_KEY,
+      JSON.stringify({
+        savedAt: Date.now(),
+        audioSettings: {
+          durationSec: state.audio.durationSec,
+          bpm: state.audio.bpm,
+          beatStep: state.audio.beatStep,
+          beatOffset: state.audio.beatOffset,
+          cutPattern: state.audio.cutPattern,
+          manualCuts: state.audio.manualCuts,
+        },
+        lyrics: state.lyrics,
+        variations: state.variations.map((v) => ({ ...v })),
+        activeVariationIndex: state.activeVariationIndex,
+      })
+    );
+  } catch {}
+});
 requestAnimationFrame(animationLoop);

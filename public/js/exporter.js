@@ -1,17 +1,65 @@
-import { renderFrame } from './renderer.js';
+import { renderFrame, computeVideoTargetTime } from './renderer.js';
 
-function pickSupportedMimeType() {
-  const candidates = [
-    'video/webm;codecs=vp9',
-    'video/webm;codecs=vp8',
-    'video/webm',
-  ];
-  for (const mime of candidates) {
-    if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(mime)) {
-      return mime;
-    }
+function seekVideoExact(video, targetTime, timeoutMs = 1500) {
+  if (!video) return Promise.resolve();
+  const clamped = Math.max(0, Math.min(Math.max(0, (video.duration || targetTime) - 0.02), targetTime));
+
+  if (Math.abs(video.currentTime - clamped) <= 0.025 && video.readyState >= 2 && !video.seeking) {
+    return Promise.resolve();
   }
-  return '';
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      video.removeEventListener('seeked', onSeeked);
+      video.removeEventListener('error', onSeeked);
+      resolve();
+    };
+    const onSeeked = () => {
+      // Wait a micro-tick so the compositor publishes the decoded frame
+      requestAnimationFrame(() => finish());
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    video.addEventListener('seeked', onSeeked, { once: true });
+    video.addEventListener('error', onSeeked, { once: true });
+    try {
+      video.currentTime = clamped;
+    } catch {
+      finish();
+    }
+  });
+}
+
+function canvasToJpegBlob(canvas, quality = 0.88) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error('No se pudo codificar el frame en JPEG.'));
+      },
+      'image/jpeg',
+      quality
+    );
+  });
+}
+
+async function uploadFrameBatch(jobId, startIndex, blobs) {
+  const fd = new FormData();
+  fd.append('startIndex', String(startIndex));
+  blobs.forEach((blob, i) => {
+    fd.append('frames', blob, `f_${startIndex + i}.jpg`);
+  });
+  const res = await fetch(`/api/export/frames/${encodeURIComponent(jobId)}/chunk`, {
+    method: 'POST',
+    body: fd,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Error subiendo lote de frames al servidor.');
+  }
 }
 
 export async function exportVariationToMp4({
@@ -19,130 +67,164 @@ export async function exportVariationToMp4({
   variation,
   beatInfo,
   onProgress,
+  signal,
 }) {
   const width = 1080;
   const height = 1920;
   const fps = 30;
   const duration = Math.max(2, Number(state.audio.durationSec) || 15);
+  const totalFrames = Math.max(1, Math.round(duration * fps));
+  const exactDuration = totalFrames / fps;
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { alpha: false });
 
-  const stream = canvas.captureStream(fps);
-  const mimeType = pickSupportedMimeType();
-  const recorder = new MediaRecorder(stream, {
-    ...(mimeType ? { mimeType } : {}),
-    videoBitsPerSecond: 10_000_000,
-  });
-
-  const chunks = [];
-  recorder.ondataavailable = (e) => {
-    if (e.data && e.data.size > 0) chunks.push(e.data);
-  };
-
-  const recordingDone = new Promise((resolve, reject) => {
-    recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType || 'video/webm' }));
-    recorder.onerror = (e) => reject(e.error || new Error('Error grabando el canvas.'));
-  });
-
-  const exportState = {
-    ...state,
-    variation,
-  };
-
-  // Pre-position active video clips cleanly and wait for decoded frame so frame 0 is never black
-  const activeVideos = (variation.clipIds || [])
-    .map((id) => state.clipsById?.get(id))
-    .filter((c) => c && c.kind === 'video' && c.element);
-  for (const c of activeVideos) {
-    c._lastCutIndex = -1;
-    try {
-      const target =
-        Array.isArray(c.highlights) && c.highlights.length > 0
-          ? c.highlights[0]
-          : Number(c.trimStart) || 0;
-      c.element.currentTime = target;
-      await new Promise((res) => {
-        const done = () => res();
-        c.element.addEventListener('seeked', done, { once: true });
-        setTimeout(done, 350);
-      });
-    } catch {}
-  }
-
-  // Start real-time synchronized frame rendering
-  recorder.start(250);
-  const startedAt = performance.now();
-  let lastCutIdx = -1;
   const cuts = beatInfo.cuts && beatInfo.cuts.length ? beatInfo.cuts : [0];
+  const activeIds =
+    variation.clipIds && variation.clipIds.length
+      ? variation.clipIds
+      : ['gen_neon_pulse', 'gen_vhs_sunset', 'gen_liquid_chrome'];
+  const activeClips = activeIds.map((id) => state.clipsById?.get(id)).filter(Boolean);
+  const singleVideo = variation.videoMode === 'single-video';
 
-  await new Promise((resolve) => {
-    function step() {
-      const elapsed = (performance.now() - startedAt) / 1000;
-      const t = Math.min(duration, elapsed);
-      let cutIdx = 0;
-      for (let i = 0; i < cuts.length; i++) {
-        if (cuts[i] <= t + 0.005) cutIdx = i;
-        else break;
-      }
-      const cutChanged = cutIdx !== lastCutIdx;
-      lastCutIdx = cutIdx;
-      renderFrame(
-        ctx,
-        width,
-        height,
-        { ...exportState, isPlaying: true, cutChanged, isExporting: false },
-        t,
-        beatInfo
-      );
-      if (onProgress) {
-        onProgress(Math.min(78, Math.round((t / duration) * 78)), `Renderizando ${t.toFixed(1)}s / ${duration.toFixed(1)}s…`);
-      }
-      if (elapsed < duration) {
-        requestAnimationFrame(step);
-      } else {
-        resolve();
-      }
-    }
-    requestAnimationFrame(step);
-  });
-
-  for (const c of activeVideos) {
+  // Pause all video clips so deterministic seeking is never interrupted by playback
+  const uniqueVideos = Array.from(
+    new Set(activeClips.filter((c) => c.kind === 'video' && c.element))
+  );
+  for (const c of uniqueVideos) {
+    c._lastCutIndex = -1;
     try {
       c.element.pause();
     } catch {}
   }
 
-  recorder.stop();
-  const webmBlob = await recordingDone;
-
   if (onProgress) {
-    onProgress(84, 'Mezclando audio y convirtiendo a MP4 (1080×1920) con ffmpeg…');
+    onProgress(2, 'Preparando exportación exacta frame a frame…');
   }
 
-  const fd = new FormData();
-  fd.append('video', webmBlob, `variation_${variation.label}.webm`);
-  if (state.audio.filename) {
-    fd.append('audioFilename', state.audio.filename);
-  }
-  fd.append('audioStart', String(state.audio.startSec || 0));
-  fd.append('audioDuration', String(duration));
-  fd.append('title', `${state.audio.name || 'viryl'}_v${variation.label}`);
-
-  const res = await fetch('/api/export/mp4', {
+  const startRes = await fetch('/api/export/frames/start', {
     method: 'POST',
-    body: fd,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      title: `${state.audio.name || 'viryl'}_v${variation.label}`,
+      fps,
+      width,
+      height,
+      totalFrames,
+      audioFilename: state.audio.filename || null,
+      audioStart: Number(state.audio.startSec) || 0,
+      audioDuration: exactDuration,
+      audioFadeIn: Number(variation.audioFadeIn) || 0,
+      audioFadeOut: Number(variation.audioFadeOut) || 0,
+    }),
   });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error || 'Error al generar el MP4 en el servidor.');
+  const startData = await startRes.json().catch(() => ({}));
+  if (!startRes.ok || !startData.jobId) {
+    throw new Error(startData.error || 'No se pudo iniciar la sesión de exportación.');
   }
 
-  if (onProgress) {
-    onProgress(100, '¡MP4 listo!');
-  }
+  const jobId = startData.jobId;
+  const exportState = {
+    ...state,
+    variation,
+  };
 
-  return data;
+  try {
+    const BATCH_SIZE = 20;
+    let batchBlobs = [];
+    let batchStartIdx = 0;
+    let lastCutIdx = -1;
+
+    for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
+      if (signal?.aborted) {
+        const abortErr = new Error('Exportación cancelada por el usuario.');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      const t = frameIdx / fps;
+
+      let cutIdx = 0;
+      for (let i = 0; i < cuts.length; i++) {
+        if (cuts[i] <= t + 0.0005) cutIdx = i;
+        else break;
+      }
+      const cutChanged = cutIdx !== lastCutIdx;
+      lastCutIdx = cutIdx;
+      const localCutTime = Math.max(0, t - (cuts[cutIdx] || 0));
+
+      // Deterministically seek the active video clip to its exact frame before drawing
+      if (activeClips.length > 0) {
+        const clip = singleVideo ? activeClips[0] : activeClips[cutIdx % activeClips.length];
+        if (clip && clip.kind === 'video' && clip.element) {
+          const { desired } = computeVideoTargetTime(
+            clip,
+            singleVideo ? t : localCutTime,
+            cutIdx,
+            !singleVideo
+          );
+          await seekVideoExact(clip.element, desired, cutChanged ? 1800 : 1000);
+        }
+      }
+
+      renderFrame(
+        ctx,
+        width,
+        height,
+        {
+          ...exportState,
+          isPlaying: false,
+          cutChanged,
+          isExporting: true,
+        },
+        t,
+        beatInfo
+      );
+
+      const blob = await canvasToJpegBlob(canvas, 0.88);
+      batchBlobs.push(blob);
+
+      if (batchBlobs.length >= BATCH_SIZE || frameIdx === totalFrames - 1) {
+        await uploadFrameBatch(jobId, batchStartIdx, batchBlobs);
+        batchStartIdx += batchBlobs.length;
+        batchBlobs = [];
+      }
+
+      if (onProgress && (frameIdx % 3 === 0 || frameIdx === totalFrames - 1)) {
+        const pct = Math.min(82, Math.round(((frameIdx + 1) / totalFrames) * 82));
+        onProgress(
+          pct,
+          `Frame ${frameIdx + 1}/${totalFrames} (${t.toFixed(1)}s / ${exactDuration.toFixed(1)}s)…`
+        );
+      }
+    }
+
+    if (onProgress) {
+      onProgress(86, 'Codificando MP4 (1080×1920 · 30fps exactos) y mezclando audio con ffmpeg…');
+    }
+
+    const finRes = await fetch(`/api/export/frames/${encodeURIComponent(jobId)}/finish`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ totalFrames }),
+    });
+    const finData = await finRes.json().catch(() => ({}));
+    if (!finRes.ok) {
+      throw new Error(finData.error || 'Error al generar el MP4 en el servidor.');
+    }
+
+    if (onProgress) {
+      onProgress(100, '¡MP4 listo sin cortes ni lag!');
+    }
+
+    return finData;
+  } catch (err) {
+    fetch(`/api/export/frames/${encodeURIComponent(jobId)}`, { method: 'DELETE' }).catch(() => {});
+    throw err;
+  } finally {
+    for (const c of uniqueVideos) {
+      c._lastCutIndex = -1;
+    }
+  }
 }

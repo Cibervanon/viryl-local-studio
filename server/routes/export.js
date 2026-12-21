@@ -19,6 +19,219 @@ const upload = multer({
   },
 });
 
+const frameUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 15 * 1024 * 1024,
+    files: 60,
+  },
+});
+
+const frameJobs = new Map();
+const FRAME_JOB_TTL_MS = 20 * 60 * 1000;
+
+async function cleanupFrameJob(jobId) {
+  const job = frameJobs.get(jobId);
+  frameJobs.delete(jobId);
+  const dir = job?.dir || path.join(EXPORTS_DIR, `_frames_${path.basename(String(jobId || ''))}`);
+  await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+}
+
+function purgeStaleFrameJobs() {
+  const now = Date.now();
+  for (const [id, job] of frameJobs.entries()) {
+    if (now - job.updatedAt > FRAME_JOB_TTL_MS) {
+      cleanupFrameJob(id);
+    }
+  }
+}
+
+router.post('/frames/start', async (req, res) => {
+  try {
+    purgeStaleFrameJobs();
+    const jobId = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const dir = path.join(EXPORTS_DIR, `_frames_${jobId}`);
+    await fs.mkdir(dir, { recursive: true });
+
+    const fps = Math.max(15, Math.min(60, Number(req.body?.fps) || 30));
+    const width = Math.max(360, Math.min(1080, Number(req.body?.width) || 1080));
+    const height = Math.max(640, Math.min(1920, Number(req.body?.height) || 1920));
+    const audioStart = Math.max(0, Number(req.body?.audioStart) || 0);
+    const audioDuration = Math.max(1, Number(req.body?.audioDuration) || 15);
+    const audioFadeIn = Math.max(0, Math.min(5, Number(req.body?.audioFadeIn) || 0));
+    const audioFadeOut = Math.max(0, Math.min(5, Number(req.body?.audioFadeOut) || 0));
+    const title = sanitizeFilename(req.body?.title || 'viryl_export', 'viryl_export');
+
+    let audioPath = null;
+    if (req.body?.audioFilename) {
+      const safeAudio = path.basename(String(req.body.audioFilename));
+      const candidate = path.join(UPLOADS_DIR, safeAudio);
+      try {
+        await fs.access(candidate);
+        audioPath = candidate;
+      } catch {
+        audioPath = null;
+      }
+    }
+
+    frameJobs.set(jobId, {
+      id: jobId,
+      dir,
+      fps,
+      width,
+      height,
+      audioStart,
+      audioDuration,
+      audioFadeIn,
+      audioFadeOut,
+      audioPath,
+      title,
+      frameCount: 0,
+      updatedAt: Date.now(),
+    });
+
+    res.json({ jobId });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || 'No se pudo iniciar la exportación.' });
+  }
+});
+
+router.post('/frames/:jobId/chunk', frameUpload.array('frames', 60), async (req, res) => {
+  const jobId = String(req.params.jobId || '');
+  const job = frameJobs.get(jobId);
+  if (!job) {
+    return res.status(404).json({ error: 'Sesión de exportación expirada o inexistente.' });
+  }
+
+  try {
+    const files = req.files || [];
+    const startIndex = Math.max(0, Number(req.body?.startIndex) || 0);
+    if (!files.length) {
+      return res.status(400).json({ error: 'No se recibieron frames en el lote.' });
+    }
+
+    await Promise.all(
+      files.map((file, offset) => {
+        const idx = startIndex + offset;
+        const name = `frame_${String(idx).padStart(6, '0')}.jpg`;
+        return fs.writeFile(path.join(job.dir, name), file.buffer);
+      })
+    );
+
+    job.frameCount = Math.max(job.frameCount, startIndex + files.length);
+    job.updatedAt = Date.now();
+    res.json({ ok: true, frameCount: job.frameCount });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || 'Error guardando frames.' });
+  }
+});
+
+router.post('/frames/:jobId/finish', async (req, res) => {
+  const jobId = String(req.params.jobId || '');
+  const job = frameJobs.get(jobId);
+  if (!job) {
+    return res.status(404).json({ error: 'Sesión de exportación expirada o inexistente.' });
+  }
+
+  try {
+    const totalFrames = Math.max(1, Number(req.body?.totalFrames) || job.frameCount);
+    const exactDuration = Number((totalFrames / job.fps).toFixed(3));
+    const unique = crypto.randomBytes(3).toString('hex');
+    const outFilename = `${job.title}_${Date.now()}_${unique}.mp4`;
+    const outPath = path.join(EXPORTS_DIR, outFilename);
+
+    const ffArgs = [
+      '-y',
+      '-framerate',
+      String(job.fps),
+      '-start_number',
+      '0',
+      '-i',
+      path.join(job.dir, 'frame_%06d.jpg'),
+    ];
+
+    if (job.audioPath) {
+      ffArgs.push(
+        '-ss',
+        String(job.audioStart.toFixed(3)),
+        '-t',
+        String(exactDuration.toFixed(3)),
+        '-i',
+        job.audioPath
+      );
+    }
+
+    ffArgs.push(
+      '-vf',
+      'scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,setsar=1',
+      '-c:v',
+      'libx264',
+      '-preset',
+      'fast',
+      '-crf',
+      '19',
+      '-pix_fmt',
+      'yuv420p',
+      '-r',
+      String(job.fps),
+      '-fps_mode',
+      'cfr'
+    );
+
+    if (job.audioPath) {
+      const afParts = [`apad=whole_dur=${exactDuration.toFixed(3)}`];
+      if (job.audioFadeIn > 0.05) {
+        afParts.push(`afade=t=in:st=0:d=${Math.min(job.audioFadeIn, exactDuration * 0.4).toFixed(3)}`);
+      }
+      if (job.audioFadeOut > 0.05) {
+        const foDur = Math.min(job.audioFadeOut, exactDuration * 0.4);
+        const foStart = Math.max(0, exactDuration - foDur);
+        afParts.push(`afade=t=out:st=${foStart.toFixed(3)}:d=${foDur.toFixed(3)}`);
+      }
+      ffArgs.push(
+        '-map',
+        '0:v:0',
+        '-map',
+        '1:a:0',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '192k',
+        '-af',
+        afParts.join(','),
+        '-t',
+        String(exactDuration.toFixed(3))
+      );
+    } else {
+      ffArgs.push('-an', '-t', String(exactDuration.toFixed(3)));
+    }
+
+    ffArgs.push('-movflags', '+faststart', outPath);
+
+    await runCommand('ffmpeg', ffArgs, { timeout: 300000 });
+    const stat = await fs.stat(outPath);
+
+    res.json({
+      filename: outFilename,
+      url: `/exports/${encodeURIComponent(outFilename)}`,
+      downloadUrl: `/api/export/download/${encodeURIComponent(outFilename)}`,
+      size: stat.size,
+      duration: exactDuration,
+      frames: totalFrames,
+    });
+  } catch (err) {
+    const detail = err.stderr || err.message || 'Error al generar el MP4 con ffmpeg.';
+    res.status(500).json({ error: detail.slice(0, 600) });
+  } finally {
+    await cleanupFrameJob(jobId);
+  }
+});
+
+router.delete('/frames/:jobId', async (req, res) => {
+  await cleanupFrameJob(String(req.params.jobId || ''));
+  res.json({ ok: true });
+});
+
 router.post(
   '/mp4',
   upload.fields([
@@ -75,12 +288,14 @@ router.post(
         'scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,setsar=1',
         '-r',
         '30',
+        '-fps_mode',
+        'cfr',
         '-c:v',
         'libx264',
         '-preset',
         'fast',
         '-crf',
-        '20',
+        '19',
         '-pix_fmt',
         'yuv420p'
       );
@@ -95,10 +310,13 @@ router.post(
           'aac',
           '-b:a',
           '192k',
-          '-shortest'
+          '-af',
+          `apad=whole_dur=${audioDuration.toFixed(3)}`,
+          '-t',
+          String(audioDuration.toFixed(3))
         );
       } else {
-        ffArgs.push('-an');
+        ffArgs.push('-an', '-t', String(audioDuration.toFixed(3)));
       }
 
       ffArgs.push('-movflags', '+faststart', outPath);
@@ -128,8 +346,12 @@ router.get('/download/:filename', async (req, res) => {
   const safeName = path.basename(req.params.filename || '');
   const filePath = path.join(EXPORTS_DIR, safeName);
   try {
-    await fs.access(filePath);
-    res.download(filePath, safeName);
+    const stat = await fs.stat(filePath);
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Content-Length', String(stat.size));
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName.replace(/"/g, '')}"`);
+    res.sendFile(filePath);
   } catch {
     res.status(404).json({ error: 'Archivo exportado no encontrado.' });
   }

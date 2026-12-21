@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 56 56" width="56" height="56" role="img" aria-label="Viryl">
+  <title>viryl</title>
+  <defs>
+    <linearGradient id="vbg" x1="0" y1="0" x2="0.574" y2="0.819">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#d7d7dc"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="56" height="56" rx="18" fill="url(#vbg)"/>
+  <path d="M29.53 32.65 26.11 32.59 33.67 20.65H41.62L31.15 35.35H24.37L14.38 20.65H22.3Z" fill="#09090c"/>
+</svg>

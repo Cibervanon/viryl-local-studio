@@ -50,6 +50,18 @@ export function renderFrame(ctx, width, height, state, t, beatInfo) {
   let fxShiftX = 0;
   let fxShiftY = 0;
 
+  // Clip transition on cut (whip-pan / zoom-through / fade-dip)
+  const clipTransition = variation.clipTransition || 'none';
+  if (clipTransition === 'whip-pan' && cutIndex > 0 && localCutTime < 0.16) {
+    const p = 1 - localCutTime / 0.16;
+    const dir = cutIndex % 2 === 0 ? 1 : -1;
+    fxShiftX += dir * p * p * width * 0.24;
+    fxZoom = Math.max(fxZoom, 1 + p * 0.08);
+  } else if (clipTransition === 'zoom-through' && cutIndex > 0 && localCutTime < 0.22) {
+    const p = 1 - localCutTime / 0.22;
+    fxZoom = Math.max(fxZoom, 1 + p * p * 0.38);
+  }
+
   if (beatFx === 'zoom-punch') {
     fxZoom = 1 + cutImpulse * cutImpulse * 0.1 + energyPulse * 0.02;
   } else if (beatFx === 'shake') {
@@ -64,34 +76,44 @@ export function renderFrame(ctx, width, height, state, t, beatInfo) {
 
   // Bass Pump hit: auto on heavy beats (default) or user-selected timing
   const bassPumpMode = variation.bassPumpMode || 'auto';
+  const bassPumpStrength = Math.max(0, Math.min(2, (variation.bassPumpStrength ?? 100) / 100));
+  const bassPumpDecay = Math.max(0.18, Math.min(0.85, Number(variation.bassPumpDecay) || 0.42));
   let bassPumpHit = heavyBeat;
   if (bassPumpMode === 'beat') {
-    bassPumpHit = Math.pow(Math.max(0, synthPulse), 1.2) * reactiveIntensity;
+    const win = Math.max(0.12, Math.min(beatDur, bassPumpDecay));
+    bassPumpHit = Math.pow(Math.max(0, 1 - beatPhase / win), 1.45) * reactiveIntensity;
   } else if (bassPumpMode === 'cut') {
-    bassPumpHit = cutImpulse * cutImpulse * reactiveIntensity;
+    const cutWin = Math.max(0.16, bassPumpDecay);
+    bassPumpHit = Math.pow(Math.max(0, 1 - localCutTime / cutWin), 1.75) * reactiveIntensity;
   } else if (bassPumpMode === 'manual') {
     const marks = Array.isArray(variation.bassPumpMarks) ? variation.bassPumpMarks : [];
     if (marks.length) {
       let pulse = 0;
       for (let i = 0; i < marks.length; i++) {
         const dt = t - Number(marks[i]);
-        if (dt >= -0.03 && dt < 0.42) {
-          const p = Math.pow(Math.max(0, 1 - Math.max(0, dt) / 0.42), 1.8);
+        if (dt >= -0.03 && dt < bassPumpDecay) {
+          const p = Math.pow(Math.max(0, 1 - Math.max(0, dt) / bassPumpDecay), 1.7);
           if (p > pulse) pulse = p;
         }
       }
       bassPumpHit = pulse * reactiveIntensity;
     }
   }
+  const scaledPump = bassPumpHit * bassPumpStrength;
 
   // Extra Beat-Reactive FX on heavy bass hits
+  let fxRotate = 0;
   if (reactiveFx === 'bass-pump') {
-    fxZoom += bassPumpHit * 0.14;
+    fxZoom += scaledPump * 0.16;
+  } else if (reactiveFx === 'zoom-tilt') {
+    fxZoom += scaledPump * 0.13;
+    const tiltDir = Math.floor(t / Math.max(0.25, beatDur)) % 2 === 0 ? 1 : -1;
+    fxRotate = tiltDir * scaledPump * 0.045;
   } else if (reactiveFx === 'shake' && heavyBeat > 0.05) {
-    const amp = heavyBeat * 14 * scale;
+    const amp = heavyBeat * bassPumpStrength * 14 * scale;
     fxShiftX += Math.sin(t * 130) * amp;
     fxShiftY += Math.cos(t * 145) * amp * 0.7;
-    fxZoom = Math.max(fxZoom, 1.04 + heavyBeat * 0.05);
+    fxZoom = Math.max(fxZoom, 1.04 + heavyBeat * bassPumpStrength * 0.05);
   }
 
   // Active clips
@@ -109,7 +131,13 @@ export function renderFrame(ctx, width, height, state, t, beatInfo) {
 
   // Draw Footage with Color Grading & Beat FX
   ctx.save();
-  ctx.translate(fxShiftX, fxShiftY);
+  if (fxRotate !== 0) {
+    ctx.translate(width / 2 + fxShiftX, height / 2 + fxShiftY);
+    ctx.rotate(fxRotate);
+    ctx.translate(-width / 2, -height / 2);
+  } else if (fxShiftX !== 0 || fxShiftY !== 0) {
+    ctx.translate(fxShiftX, fxShiftY);
+  }
   const lookFilter = COLOR_LOOK_FILTERS[variation.colorLook || 'none'] || 'none';
   if (lookFilter !== 'none') ctx.filter = lookFilter;
 
@@ -131,8 +159,9 @@ export function renderFrame(ctx, width, height, state, t, beatInfo) {
         cutIndex,
         fxZoom,
         Boolean(state.isPlaying),
-        Boolean(state.cutChanged || state.isExporting),
-        variation.videoMode !== 'single-video'
+        Boolean(state.cutChanged),
+        variation.videoMode !== 'single-video',
+        Boolean(state.isExporting)
       );
     } else if (clip.kind === 'image' && clip.element) {
       drawImageClip(ctx, width, height, clip, localCutTime, fxZoom);
@@ -143,6 +172,19 @@ export function renderFrame(ctx, width, height, state, t, beatInfo) {
   // Flash transition on beat cut
   if (beatFx === 'flash' && cutImpulse > 0.05) {
     ctx.fillStyle = `rgba(255, 255, 255, ${(cutImpulse * cutImpulse * 0.65).toFixed(3)})`;
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  // Dip-to-black quick fade transition on cut
+  if (clipTransition === 'fade' && cutIndex > 0 && localCutTime < 0.18) {
+    const p = 1 - localCutTime / 0.18;
+    ctx.fillStyle = `rgba(0, 0, 0, ${(p * p * 0.72).toFixed(3)})`;
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  // Heavy-Beat Reactive Flash overlay
+  if (reactiveFx === 'flash-beat' && scaledPump > 0.06) {
+    ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(0.55, scaledPump * 0.36).toFixed(3)})`;
     ctx.fillRect(0, 0, width, height);
   }
 
@@ -175,19 +217,25 @@ export function renderFrame(ctx, width, height, state, t, beatInfo) {
   }
 
   // Subtle vignette for depth & legibility (pulses stronger when reactiveFx === 'vignette')
-  const vigEdgeAlpha = reactiveFx === 'vignette' ? Math.min(0.88, 0.48 + heavyBeat * 0.42) : 0.52;
-  const vig = ctx.createRadialGradient(
-    width / 2,
-    height / 2,
-    width * (reactiveFx === 'vignette' ? 0.22 - heavyBeat * 0.06 : 0.22),
-    width / 2,
-    height / 2,
-    height * 0.68
-  );
-  vig.addColorStop(0, 'rgba(0,0,0,0.03)');
-  vig.addColorStop(1, `rgba(0,0,0,${vigEdgeAlpha.toFixed(3)})`);
-  ctx.fillStyle = vig;
-  ctx.fillRect(0, 0, width, height);
+  if (reactiveFx === 'vignette' && heavyBeat > 0.02) {
+    const vigEdgeAlpha = Math.min(0.88, 0.48 + heavyBeat * 0.42);
+    const vig = ctx.createRadialGradient(
+      width / 2,
+      height / 2,
+      width * (0.22 - heavyBeat * 0.06),
+      width / 2,
+      height / 2,
+      height * 0.68
+    );
+    vig.addColorStop(0, 'rgba(0,0,0,0.03)');
+    vig.addColorStop(1, `rgba(0,0,0,${vigEdgeAlpha.toFixed(3)})`);
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, width, height);
+  } else {
+    const vig = getCachedVignette(ctx, width, height);
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, width, height);
+  }
 
   // Optional 35mm Film Grain
   if (variation.filmGrain) {
@@ -229,15 +277,53 @@ export function renderFrame(ctx, width, height, state, t, beatInfo) {
   return { cutIndex, beatPulse: energyPulse };
 }
 
+let _vignetteCache = new Map();
+function getCachedVignette(ctx, width, height) {
+  const key = `${width}x${height}`;
+  let grad = _vignetteCache.get(key);
+  if (!grad) {
+    grad = ctx.createRadialGradient(width / 2, height / 2, width * 0.22, width / 2, height / 2, height * 0.68);
+    grad.addColorStop(0, 'rgba(0,0,0,0.03)');
+    grad.addColorStop(1, 'rgba(0,0,0,0.52)');
+    if (_vignetteCache.size > 4) _vignetteCache.clear();
+    _vignetteCache.set(key, grad);
+  }
+  return grad;
+}
+
+let _grainTile = null;
+function getGrainTile() {
+  if (_grainTile) return _grainTile;
+  const c = document.createElement('canvas');
+  c.width = 160;
+  c.height = 160;
+  const gctx = c.getContext('2d');
+  const img = gctx.createImageData(c.width, c.height);
+  const d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const v = Math.random() > 0.5 ? 255 : 0;
+    d[i] = v;
+    d[i + 1] = v;
+    d[i + 2] = v;
+    d[i + 3] = Math.random() < 0.08 ? 22 : 0;
+  }
+  gctx.putImageData(img, 0, 0);
+  _grainTile = c;
+  return c;
+}
+
 function drawFilmGrain(ctx, width, height, t) {
-  ctx.save();
+  const tile = getGrainTile();
   const seed = Math.floor(t * 24);
-  const count = 90;
-  for (let i = 0; i < count; i++) {
-    const rx = Math.abs(Math.sin((i + 1) * 12.9898 + seed * 78.233) * 43758.5453) % 1;
-    const ry = Math.abs(Math.cos((i + 1) * 39.346 + seed * 11.135) * 24634.6345) % 1;
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.055)' : 'rgba(0,0,0,0.065)';
-    ctx.fillRect(rx * width, ry * height, Math.max(1.5, width * 0.004), Math.max(1.5, width * 0.004));
+  const ox = (seed * 53) % tile.width;
+  const oy = (seed * 97) % tile.height;
+  ctx.save();
+  ctx.globalAlpha = 0.65;
+  const pattern = ctx.createPattern(tile, 'repeat');
+  if (pattern) {
+    ctx.translate(-ox, -oy);
+    ctx.fillStyle = pattern;
+    ctx.fillRect(ox, oy, width, height);
   }
   ctx.restore();
 }
@@ -265,9 +351,12 @@ function getFallbackThumb(clip) {
   return clip._thumbImg.complete && clip._thumbImg.naturalWidth > 0 ? clip._thumbImg : null;
 }
 
-function drawVideoClip(ctx, width, height, clip, targetTime, cutIndex, fxZoom, isPlaying, forceSeek, useHighlights = true) {
+export function computeVideoTargetTime(clip, targetTime, cutIndex, useHighlights = true) {
   const video = clip.element;
-  const rawDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 5;
+  const rawDur =
+    video && Number.isFinite(video.duration) && video.duration > 0
+      ? video.duration
+      : Number(clip.duration) || 5;
   const tStart = Math.max(0, Math.min(rawDur - 0.2, Number(clip.trimStart) || 0));
   const tEnd = Math.max(tStart + 0.2, Math.min(rawDur, Number(clip.trimEnd) || rawDur));
   const span = Math.max(0.2, tEnd - tStart);
@@ -292,23 +381,44 @@ function drawVideoClip(ctx, width, height, clip, targetTime, cutIndex, fxZoom, i
     desired = tStart + (targetTime % span);
   }
 
+  return { desired: Math.max(tStart, Math.min(tEnd - 0.04, desired)), tStart, tEnd, span };
+}
+
+function drawVideoClip(
+  ctx,
+  width,
+  height,
+  clip,
+  targetTime,
+  cutIndex,
+  fxZoom,
+  isPlaying,
+  forceSeek,
+  useHighlights = true,
+  isExporting = false
+) {
+  const video = clip.element;
+  const { desired, tStart, tEnd } = computeVideoTargetTime(clip, targetTime, cutIndex, useHighlights);
+
   const cutChangedForClip = clip._lastCutIndex !== cutIndex;
   clip._lastCutIndex = cutIndex;
 
-  if (isPlaying) {
-    if (video.paused && video.readyState >= 1) video.play().catch(() => {});
-    const outOfBounds = video.currentTime < tStart - 0.12 || video.currentTime >= tEnd - 0.06;
-    if ((forceSeek || cutChangedForClip || outOfBounds) && Math.abs(video.currentTime - desired) > 0.14) {
-      try {
-        video.currentTime = desired;
-      } catch {}
-    }
-  } else {
-    if (!video.paused) video.pause();
-    if (Math.abs(video.currentTime - desired) > 0.08 && !video.seeking) {
-      try {
-        video.currentTime = desired;
-      } catch {}
+  if (!isExporting) {
+    if (isPlaying) {
+      if (video.paused && video.readyState >= 1) video.play().catch(() => {});
+      const outOfBounds = video.currentTime < tStart - 0.12 || video.currentTime >= tEnd - 0.06;
+      if ((forceSeek || cutChangedForClip || outOfBounds) && Math.abs(video.currentTime - desired) > 0.14) {
+        try {
+          video.currentTime = desired;
+        } catch {}
+      }
+    } else {
+      if (!video.paused) video.pause();
+      if (Math.abs(video.currentTime - desired) > 0.08 && !video.seeking) {
+        try {
+          video.currentTime = desired;
+        } catch {}
+      }
     }
   }
 
@@ -316,26 +426,33 @@ function drawVideoClip(ctx, width, height, clip, targetTime, cutIndex, fxZoom, i
   const totalZoom = userZoom * fxZoom;
   const focalX = clip.focalX ?? 50;
 
-  // CRITICAL: Only draw the live <video> when it has a decoded frame and is NOT mid-seek.
-  // Otherwise draw the cached last good frame (or thumbnail) so we NEVER flash black frames!
+  // In deterministic export mode, exporter already waited for `seeked`, so draw the exact live frame!
+  if (isExporting && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+    drawCoverFit(ctx, video, width, height, totalZoom, focalX);
+    return;
+  }
+
+  // Preview mode: avoid black flash while mid-seek by drawing cached last good frame or thumb
   if (video.readyState >= 2 && !video.seeking && video.videoWidth > 0 && video.videoHeight > 0) {
     drawCoverFit(ctx, video, width, height, totalZoom, focalX);
 
-    // Update cached last good frame offscreen (capped at 540px wide for fast copies)
-    const cw = Math.min(540, video.videoWidth);
-    const ch = Math.max(1, Math.round((cw / video.videoWidth) * video.videoHeight));
-    if (!clip._lastFrameCanvas) {
-      clip._lastFrameCanvas = document.createElement('canvas');
+    // Update cached last good frame offscreen (capped at 480px wide for fast copies)
+    if (cutChangedForClip || !clip._hasCachedFrame) {
+      const cw = Math.min(480, video.videoWidth);
+      const ch = Math.max(1, Math.round((cw / video.videoWidth) * video.videoHeight));
+      if (!clip._lastFrameCanvas) {
+        clip._lastFrameCanvas = document.createElement('canvas');
+      }
+      if (clip._lastFrameCanvas.width !== cw || clip._lastFrameCanvas.height !== ch) {
+        clip._lastFrameCanvas.width = cw;
+        clip._lastFrameCanvas.height = ch;
+      }
+      try {
+        const fctx = clip._lastFrameCanvas.getContext('2d');
+        fctx.drawImage(video, 0, 0, cw, ch);
+        clip._hasCachedFrame = true;
+      } catch {}
     }
-    if (clip._lastFrameCanvas.width !== cw || clip._lastFrameCanvas.height !== ch) {
-      clip._lastFrameCanvas.width = cw;
-      clip._lastFrameCanvas.height = ch;
-    }
-    try {
-      const fctx = clip._lastFrameCanvas.getContext('2d');
-      fctx.drawImage(video, 0, 0, cw, ch);
-      clip._hasCachedFrame = true;
-    } catch {}
   } else if (clip._hasCachedFrame && clip._lastFrameCanvas) {
     drawCoverFit(ctx, clip._lastFrameCanvas, width, height, totalZoom, focalX);
   } else {
@@ -655,10 +772,39 @@ function drawKineticLyrics(ctx, width, height, yCenter, scale, lyricState, varia
   const invert = Boolean(variation.invert);
   const color = invert ? '#ffffff' : (variation.textColor || style.defaultColor || '#ffffff');
 
-  // Smooth spring ease-out for each word entrance
-  const enterProg = Math.min(1, lyricState.wordAge / 0.13);
+  // Smooth word/phrase entrance animations
+  const entrance = variation.lyricEntrance || 'pop';
+  const enterProg = Math.min(1, lyricState.wordAge / 0.16);
   const easeOut = 1 - Math.pow(1 - enterProg, 3);
-  const wordPop = 0.86 + easeOut * 0.14 + energyPulse * 0.025;
+  let wordPop = 1 + energyPulse * 0.025;
+  let entYOffset = 0;
+  let entAlpha = 1;
+  let entRotate = 0;
+  let entBlurPx = 0;
+
+  if (entrance === 'pop') {
+    wordPop = 0.84 + easeOut * 0.16 + energyPulse * 0.025;
+  } else if (entrance === 'slide-up') {
+    entYOffset = (1 - easeOut) * 28 * scale;
+    entAlpha = Math.min(1, enterProg * 1.4);
+  } else if (entrance === 'fade') {
+    entAlpha = Math.min(1, easeOut * 1.15);
+    wordPop = 1 + energyPulse * 0.015;
+  } else if (entrance === 'zoom-blur') {
+    wordPop = 1.24 - easeOut * 0.24 + energyPulse * 0.02;
+    entAlpha = Math.min(1, enterProg * 1.3);
+    entBlurPx = (1 - easeOut) * 6 * scale;
+  } else if (entrance === 'slam') {
+    const slamProg = Math.min(1, lyricState.wordAge / 0.12);
+    const slamEase = 1 - Math.pow(1 - slamProg, 4);
+    wordPop = 1.58 - slamEase * 0.58 + energyPulse * 0.03;
+    entAlpha = Math.min(1, slamProg * 2);
+  } else if (entrance === 'tilt') {
+    const dir = (lyricState.activeWordIndex % 2 === 0 ? 1 : -1);
+    entRotate = dir * (1 - easeOut) * 0.14;
+    wordPop = 0.88 + easeOut * 0.12 + energyPulse * 0.025;
+    entAlpha = Math.min(1, enterProg * 1.4);
+  }
 
   const formatWord = (w) => {
     let out = String(w || '');
@@ -669,6 +815,17 @@ function drawKineticLyrics(ctx, width, height, yCenter, scale, lyricState, varia
   };
 
   ctx.save();
+  if (entAlpha < 0.999) {
+    ctx.globalAlpha = Math.max(0, Math.min(1, entAlpha));
+  }
+  if (entYOffset !== 0 || entRotate !== 0) {
+    ctx.translate(width / 2, yCenter + entYOffset);
+    if (entRotate !== 0) ctx.rotate(entRotate);
+    ctx.translate(-width / 2, -yCenter);
+  }
+  if (entBlurPx > 0.25 && !invert) {
+    ctx.filter = `blur(${entBlurPx.toFixed(1)}px)`;
+  }
   if (invert) {
     ctx.globalCompositeOperation = 'difference';
   }
@@ -894,7 +1051,8 @@ function drawKineticLyrics(ctx, width, height, yCenter, scale, lyricState, varia
         ctx.shadowOffsetY = 2 * scale;
       }
 
-      ctx.fillStyle = color;
+      const hlColor = variation.lyricHighlightColor && !invert ? variation.lyricHighlightColor : null;
+      ctx.fillStyle = isActive && hlColor ? hlColor : color;
       ctx.fillText(item.word, cursorX, ly + yOffset);
       ctx.restore();
 

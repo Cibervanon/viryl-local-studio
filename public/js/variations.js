@@ -30,10 +30,17 @@ export function createDefaultVariation(index = 1) {
     invert: true,
     textScale: 100,
     lyricDisplayMode: 'auto',
+    lyricEntrance: 'pop', // 'pop' | 'slide-up' | 'fade' | 'zoom-blur' | 'slam' | 'tilt'
+    lyricHighlightColor: '', // '' (sin color extra) o hex ej. '#ffd15f' estilo Submagic
     beatFx: 'zoom-punch',
+    clipTransition: 'none', // 'none' | 'whip-pan' | 'zoom-through' | 'fade'
+    audioFadeIn: 0,
+    audioFadeOut: 0.6,
     reactiveFx: 'bass-pump',
     reactiveIntensity: 55,
     bassPumpMode: 'auto', // 'auto' (golpes fuertes) | 'beat' | 'cut' | 'manual'
+    bassPumpStrength: 100, // 0..200% cuánto se nota el latido
+    bassPumpDecay: 0.42, // 0.18..0.85s duración/suavidad de la caída
     bassPumpMarks: [], // marcas manuales en segundos (si está vacío en 'manual', va en automático)
     beatOverlay: 'none',
     beatOverlayPos: 'bottom',

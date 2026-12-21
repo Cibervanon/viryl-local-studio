@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>viryl · local studio</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Bebas+Neue&family=Indie+Flower&family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;600;700&family=League+Gothic&family=Libre+Baskerville:ital,wght@0,400;0,700;1,400&family=Pirata+One&family=Playfair+Display:ital,wght@0,500;1,500;1,600&family=Syne:wght@700;800&display=swap" rel="stylesheet" />
@@ -37,14 +38,21 @@
       </nav>
 
       <div class="topbar-actions">
-        <div class="topbar-status" id="toolsStatus">
-          <span class="status-pill" id="pillYtdlp" title="yt-dlp">YT</span>
-          <span class="status-pill" id="pillFfmpeg" title="ffmpeg">FF</span>
-          <span class="status-pill" id="pillWhisper" title="faster-whisper IA local">IA</span>
+        <div class="topbar-status" id="toolsStatus" aria-label="Estado de herramientas locales">
+          <span class="status-pill" id="pillYtdlp" title="yt-dlp (importar de YouTube)">YT</span>
+          <span class="status-pill" id="pillFfmpeg" title="ffmpeg (exportar MP4 y auto-encuadre)">FF</span>
+          <span class="status-pill" id="pillWhisper" title="faster-whisper (letras IA local)">IA</span>
         </div>
-        <button class="btn btn-ghost btn-sm" id="btnSaveProject" title="Guardar proyecto JSON">Guardar</button>
-        <button class="btn btn-ghost btn-sm" id="btnLoadProject" title="Abrir proyecto JSON">Abrir</button>
-        <input type="file" id="inputLoadProject" accept=".json" hidden />
+        <div class="topbar-cluster" aria-label="Historial">
+          <button class="btn btn-ghost btn-sm" id="btnUndo" title="Deshacer (Ctrl+Z)" disabled>↩</button>
+          <button class="btn btn-ghost btn-sm" id="btnRedo" title="Rehacer (Ctrl+Y)" disabled>↪</button>
+        </div>
+        <div class="topbar-cluster" aria-label="Proyecto">
+          <button class="btn btn-ghost btn-sm" id="btnCheckUpdate" title="Buscar actualizaciones en GitHub">↻ Actualizar</button>
+          <button class="btn btn-ghost btn-sm" id="btnSaveProject" title="Guardar proyecto JSON">Guardar</button>
+          <button class="btn btn-ghost btn-sm" id="btnLoadProject" title="Abrir proyecto JSON">Abrir</button>
+          <input type="file" id="inputLoadProject" accept=".json" hidden />
+        </div>
         <button class="btn btn-primary btn-sm" id="btnExportCurrent">Exportar MP4</button>
       </div>
     </header>
@@ -62,7 +70,10 @@
 
           <section class="card">
             <div class="card-header">
-              <span class="micro-label">Fuente de audio</span>
+              <div class="card-heading">
+                <span class="micro-label">Fuente de audio</span>
+                <span class="card-desc">Sube una canción de tu equipo o pega un enlace de YouTube.</span>
+              </div>
               <span class="badge" id="bpmBadge">120 BPM</span>
             </div>
 
@@ -82,7 +93,10 @@
 
           <section class="card">
             <div class="card-header">
-              <span class="micro-label">Fragmento del video</span>
+              <div class="card-heading">
+                <span class="micro-label">Fragmento del vídeo</span>
+                <span class="card-desc">Elige qué 15–30 segundos usar o deja que la app sugiera el mejor drop.</span>
+              </div>
               <span class="track-range" id="trackRangeLabel">0:00 → 0:15</span>
             </div>
 
@@ -117,6 +131,20 @@
                 </div>
               </div>
             </div>
+            <div class="action-pair" style="margin-top:8px">
+              <button type="button" class="btn btn-secondary btn-sm" id="btnDropFinder">🎯 Sugerir 3 mejores trozos</button>
+              <div id="dropCandidatesList" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"></div>
+            </div>
+            <details class="raw-lrc-drawer" style="margin-top:10px" id="recentLibraryDrawer">
+              <summary>Biblioteca de archivos recientes (reutilizar / borrar)</summary>
+              <div class="raw-lrc-body">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                  <span class="hint-text" style="margin:0">Archivos guardados en <code>data/uploads/</code></span>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btnRefreshLibrary">↻ Actualizar lista</button>
+                </div>
+                <div id="recentLibraryList" style="display:flex;flex-direction:column;gap:6px;max-height:190px;overflow-y:auto"></div>
+              </div>
+            </details>
           </section>
 
           <div class="step-footer">
@@ -134,7 +162,10 @@
 
           <section class="card">
             <div class="card-header">
-              <span class="micro-label">Inteligencia de cortes</span>
+              <div class="card-heading">
+                <span class="micro-label">Ritmo de cortes</span>
+                <span class="card-desc">Elige cómo cambiarán tus clips: automático al drop, por ritmo o manual con la tecla C.</span>
+              </div>
               <span class="badge" id="cutCountBadge">0 cortes</span>
             </div>
 
@@ -201,7 +232,10 @@
 
           <section class="card">
             <div class="card-header">
-              <span class="micro-label">Tus clips y fondos</span>
+              <div class="card-heading">
+                <span class="micro-label">Clips y fondos</span>
+                <span class="card-desc">Añade vídeos o fotos. Usa «Auto-encuadre» dentro de cada clip para centrar peleas o acción en 9:16.</span>
+              </div>
               <span class="badge" id="clipCountBadge">0 activos</span>
             </div>
 
@@ -274,17 +308,30 @@
 
           <!-- SUBTAB A: VIBE & TYPOGRAPHY -->
           <div class="sub-pane active" id="sub-vibe">
-            <section class="card">
+            <div class="quick-filter-pills" id="vibeFilterPills" role="tablist" aria-label="Filtrar opciones de estilo">
+              <button type="button" class="quick-filter-pill active" data-vfilter="all">Todo</button>
+              <button type="button" class="quick-filter-pill" data-vfilter="presets">Presets</button>
+              <button type="button" class="quick-filter-pill" data-vfilter="typo">Tipografía</button>
+              <button type="button" class="quick-filter-pill" data-vfilter="fx">FX &amp; Color</button>
+              <button type="button" class="quick-filter-pill" data-vfilter="beat">Latido</button>
+            </div>
+            <section class="card" data-vgroup="presets">
               <div class="card-header">
-                <span class="micro-label">Presets Virales (opcional)</span>
-                <button type="button" class="btn btn-ghost btn-sm" id="btnClearPreset">↺ Ninguno (Libre)</button>
+                <div class="card-heading">
+                  <span class="micro-label">Presets virales</span>
+                  <span class="card-desc">Aplica una estética completa en un clic o trabaja en modo libre.</span>
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm" id="btnClearPreset">↺ Modo libre</button>
               </div>
               <div class="viral-presets-grid" id="genreGrid"></div>
             </section>
 
-            <section class="card">
+            <section class="card" data-vgroup="typo">
               <div class="card-header">
-                <span class="micro-label">Tipografía cinética</span>
+                <div class="card-heading">
+                  <span class="micro-label">Tipografía cinética</span>
+                  <span class="card-desc">Elige la fuente, el color y el tamaño de tus letras y del hook inicial.</span>
+                </div>
                 <span class="badge" id="revealModeBadge">single</span>
               </div>
               <div class="styles-grid" id="stylesGrid"></div>
@@ -326,9 +373,12 @@
               </div>
             </section>
 
-            <section class="card">
+            <section class="card" data-vgroup="fx">
               <div class="card-header">
-                <span class="micro-label">FX al beat y acabado</span>
+                <div class="card-heading">
+                  <span class="micro-label">Efectos al corte y color</span>
+                  <span class="card-desc">Define cómo entra cada nuevo clip y el acabado cinematográfico del vídeo.</span>
+                </div>
               </div>
               <div class="control-grid-2">
                 <div class="field">
@@ -353,6 +403,15 @@
                   </select>
                 </div>
               </div>
+              <div class="field">
+                <label for="selectClipTransition">Transición entre clips</label>
+                <select id="selectClipTransition">
+                  <option value="none" selected>Corte directo</option>
+                  <option value="whip-pan">Whip Pan (Barrido rápido)</option>
+                  <option value="zoom-through">Zoom Through</option>
+                  <option value="fade">Fade rápido a negro</option>
+                </select>
+              </div>
               <div class="toggle-inline-grid">
                 <label class="toggle-row">
                   <span>Cinematic bars</span>
@@ -366,9 +425,12 @@
             </section>
 
             <!-- NEW: Beat-Reactive FX & Visual Overlays -->
-            <section class="card">
+            <section class="card" data-vgroup="beat">
               <div class="card-header">
-                <span class="micro-label">⚡ Reacción al Beat Potente (Dinamismo)</span>
+                <div class="card-heading">
+                  <span class="micro-label">Latido y reacción al beat</span>
+                  <span class="card-desc">Haz que la imagen lata o reaccione con los golpes graves de la canción.</span>
+                </div>
               </div>
               <div class="control-grid-2">
                 <div class="field">
@@ -376,6 +438,8 @@
                   <select id="selectReactiveFx">
                     <option value="none">Ninguno</option>
                     <option value="bass-pump" selected>💓 Bass Pump (Latido)</option>
+                    <option value="zoom-tilt">🎢 Zoom + Tilt (Inclinación)</option>
+                    <option value="flash-beat">📸 Flash al golpe</option>
                     <option value="rgb-split">🌈 RGB Split (Cromático)</option>
                     <option value="glow">⚡ Glow / Destello</option>
                     <option value="shake">📳 Impact Shake</option>
@@ -388,6 +452,23 @@
                     <span class="mono-val" id="reactiveIntensityVal">55%</span>
                   </div>
                   <input type="range" id="inputReactiveIntensity" min="0" max="100" step="5" value="55" />
+                </div>
+              </div>
+
+              <div class="control-grid-2">
+                <div class="field">
+                  <div class="field-row">
+                    <label for="inputBassPumpStrength">Fuerza del latido</label>
+                    <span class="mono-val" id="bassPumpStrengthVal">100%</span>
+                  </div>
+                  <input type="range" id="inputBassPumpStrength" min="0" max="200" step="10" value="100" />
+                </div>
+                <div class="field">
+                  <div class="field-row">
+                    <label for="inputBassPumpDecay">Caída del latido</label>
+                    <span class="mono-val" id="bassPumpDecayVal">0.42s</span>
+                  </div>
+                  <input type="range" id="inputBassPumpDecay" min="0.18" max="0.85" step="0.02" value="0.42" />
                 </div>
               </div>
 
@@ -454,7 +535,10 @@
             <!-- Hero AI Auto-Lyrics Card -->
             <section class="card ai-lyrics-card">
               <div class="card-header">
-                <span class="micro-label">✨ Letras con IA Local (0€)</span>
+                <div class="card-heading">
+                  <span class="micro-label">Letras con IA local</span>
+                  <span class="card-desc">Se procesa 100% en tu equipo con faster-whisper, gratis y sin subir nada.</span>
+                </div>
                 <div class="lyrics-toolbar">
                   <span class="badge" id="aiSliceLabel">Tramo 0:00 → 0:15</span>
                   <span class="badge" id="wordLevelBadge">Líneas</span>
@@ -483,13 +567,18 @@
             <!-- Clean Visual Lyrics Timeline Cards -->
             <section class="card">
               <div class="card-header">
-                <span class="micro-label">Línea de tiempo de letras</span>
+                <div class="card-heading">
+                  <span class="micro-label">Línea de tiempo de letras</span>
+                  <span class="card-desc">Edita o re-sincroniza cada bloque por separado sin afectar al resto.</span>
+                </div>
                 <div class="lyrics-toolbar">
                   <button type="button" class="btn btn-ghost btn-sm" id="btnAddLyricLine">+ Línea</button>
                   <button type="button" class="btn btn-ghost btn-sm" id="btnSplitLongLyrics" title="Divide frases largas en bloques cortos de 3 palabras">✂ Dividir</button>
                   <button type="button" class="btn btn-ghost btn-sm" id="btnToggleTapSync" title="Pulsa Espacio en cada palabra al ritmo de la canción">⏱ Tap palabras</button>
                   <label class="btn btn-ghost btn-sm" for="inputLrc">Importar</label>
                   <input type="file" id="inputLrc" accept=".lrc,.json,.srt,.vtt,.txt" hidden />
+                  <button type="button" class="btn btn-ghost btn-sm" id="btnExportSrt" title="Descargar subtítulos SRT">⬇ .SRT</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btnExportLrc" title="Descargar letra LRC">⬇ .LRC</button>
                 </div>
               </div>
 
@@ -500,6 +589,27 @@
                   <button type="button" data-ldmode="word">1 Palabra</button>
                   <button type="button" data-ldmode="karaoke">Karaoke (3-4p)</button>
                   <button type="button" data-ldmode="phrase">Frase entera</button>
+                </div>
+              </div>
+
+              <div class="control-grid-2">
+                <div class="field">
+                  <label for="selectLyricEntrance">Animación de entrada de las letras</label>
+                  <select id="selectLyricEntrance">
+                    <option value="pop" selected>Pop (Elástico)</option>
+                    <option value="slide-up">Subir suave</option>
+                    <option value="fade">Fundido limpio</option>
+                    <option value="zoom-blur">Zoom + Blur</option>
+                    <option value="slam">Impacto (Slam)</option>
+                    <option value="tilt">Giro dinámico</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="inputHighlightColor">Palabra activa (Karaoke)</label>
+                  <div style="display:flex;gap:6px;align-items:center">
+                    <input type="color" id="inputHighlightColor" value="#ffd15f" style="width:36px;height:30px;padding:0;border:none;background:none;cursor:pointer" />
+                    <button type="button" class="btn btn-ghost btn-sm" id="btnClearHighlightColor" title="Usar mismo color del texto">Sin resaltar</button>
+                  </div>
                 </div>
               </div>
 
@@ -529,7 +639,10 @@
             <!-- Clean Hook Card -->
             <section class="card">
               <div class="card-header">
-                <span class="micro-label">Hook inicial y visibilidad</span>
+                <div class="card-heading">
+                  <span class="micro-label">Hook inicial y visibilidad</span>
+                  <span class="card-desc">Muestra una frase gancho al inicio del vídeo para retener la atención.</span>
+                </div>
               </div>
 
               <div class="segmented" id="textModeGroup">
@@ -585,9 +698,12 @@
 
           <section class="card">
             <div class="card-header">
-              <div class="variations-title">
-                <span class="micro-label">Variaciones del proyecto</span>
-                <span class="var-counter" id="variationCountBadge">1 / 50</span>
+              <div class="card-heading">
+                <div class="variations-title">
+                  <span class="micro-label">Variaciones del proyecto</span>
+                  <span class="var-counter" id="variationCountBadge">1 / 50</span>
+                </div>
+                <span class="card-desc">Crea versiones distintas del mismo tema para probar qué estilo funciona mejor.</span>
               </div>
               <div class="variations-actions">
                 <button type="button" class="btn btn-ghost btn-sm" id="btnAddVariation">+ Duplicar</button>
@@ -599,8 +715,11 @@
 
           <section class="card">
             <div class="card-header">
-              <span class="micro-label">Cierre con portada (Cover Art Outro)</span>
-              <input type="checkbox" id="toggleOutro" />
+              <div class="card-heading">
+                <span class="micro-label">Cierre con portada</span>
+                <span class="card-desc">Añade un final elegante con tu carátula, título y usuario.</span>
+              </div>
+              <input type="checkbox" id="toggleOutro" aria-label="Activar cierre con portada" />
             </div>
             <div class="outro-fields" id="outroFields">
               <div class="action-pair">
@@ -628,9 +747,40 @@
             </div>
           </section>
 
+          <section class="card">
+            <div class="card-header">
+              <div class="card-heading">
+                <span class="micro-label">Mis plantillas guardadas</span>
+                <span class="card-desc">Guarda tu estilo, FX, latido y fade para reutilizarlos en futuras canciones.</span>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="btnSaveUserPreset">💾 Guardar config actual</button>
+            </div>
+            <div id="userPresetsList" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+          </section>
+
           <section class="card export-hero-card">
             <div class="card-header">
-              <span class="micro-label">Render final 9:16 (1080×1920 · H.264 + AAC)</span>
+              <div class="card-heading">
+                <span class="micro-label">Exportación final MP4 · 1080×1920</span>
+                <span class="card-desc">Render exacto frame a frame (H.264 + AAC) sin cortes congelados ni lag.</span>
+              </div>
+              <button type="button" class="btn btn-ghost btn-sm" id="btnCleanupTemp" title="Eliminar archivos temporales (.part, _tmp_lyrics_)">🧹 Limpiar temporales</button>
+            </div>
+            <div class="control-grid-2" style="margin-bottom:8px">
+              <div class="field">
+                <div class="field-row">
+                  <label for="inputAudioFadeIn">Fade In audio</label>
+                  <span class="mono-val" id="audioFadeInVal">0.0s</span>
+                </div>
+                <input type="range" id="inputAudioFadeIn" min="0" max="3" step="0.1" value="0" />
+              </div>
+              <div class="field">
+                <div class="field-row">
+                  <label for="inputAudioFadeOut">Fade Out audio</label>
+                  <span class="mono-val" id="audioFadeOutVal">0.6s</span>
+                </div>
+                <input type="range" id="inputAudioFadeOut" min="0" max="4" step="0.1" value="0.6" />
+              </div>
             </div>
             <div class="action-pair">
               <button type="button" class="btn btn-primary" id="btnExportCurrentMain">Exportar variación actual (MP4)</button>
@@ -703,7 +853,10 @@
       <div class="field">
         <div class="field-row">
           <label for="inputClipFocalX">Encuadre horizontal (9:16)</label>
-          <span class="mono-val" id="clipFocalXVal">50%</span>
+          <span style="display:flex;gap:8px;align-items:center">
+            <button type="button" class="btn btn-ghost btn-sm" id="btnSmartFocusClip" title="Analiza dónde ocurre la acción/pelea en el clip y centra ahí el encuadre">🎯 Auto-encuadre</button>
+            <span class="mono-val" id="clipFocalXVal">50%</span>
+          </span>
         </div>
         <input type="range" id="inputClipFocalX" min="0" max="100" step="1" value="50" />
       </div>
@@ -730,7 +883,8 @@
         <div class="progress-fill" id="exportProgressBar"></div>
       </div>
       <div class="modal-results" id="exportResults"></div>
-      <div class="modal-actions">
+      <div class="modal-actions" style="gap:8px">
+        <button type="button" class="btn btn-ghost hidden" id="btnCancelExport">Cancelar</button>
         <button type="button" class="btn btn-ghost hidden" id="btnCloseExportModal">Cerrar</button>
       </div>
     </div>
