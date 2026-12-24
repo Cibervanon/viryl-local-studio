@@ -100,6 +100,72 @@ router.post('/frames/start', async (req, res) => {
   }
 });
 
+router.post('/frames/:jobId/extract-clip', async (req, res) => {
+  const jobId = String(req.params.jobId || '');
+  const job = frameJobs.get(jobId);
+  if (!job) {
+    return res.status(404).json({ error: 'Sesión de exportación expirada o inexistente.' });
+  }
+
+  try {
+    const safeFile = path.basename(String(req.body?.filename || ''));
+    if (!safeFile) {
+      return res.status(400).json({ error: 'Nombre de clip inválido.' });
+    }
+    const srcPath = path.join(UPLOADS_DIR, safeFile);
+    await fs.access(srcPath);
+
+    const startSec = Math.max(0, Number(req.body?.startSec) || 0);
+    const durationSec = Math.max(0.1, Math.min(120, Number(req.body?.durationSec) || 2));
+    const fps = Math.max(15, Math.min(60, Number(req.body?.fps) || job.fps || 30));
+
+    const segId = `s_${crypto.randomBytes(4).toString('hex')}`;
+    const segDir = path.join(job.dir, segId);
+    await fs.mkdir(segDir, { recursive: true });
+
+    // Fast sequential decode from exact startSec -> zero browser random-seek lag/stutter!
+    await runCommand(
+      'ffmpeg',
+      [
+        '-y',
+        '-v', 'error',
+        '-ss', startSec.toFixed(3),
+        '-t', (durationSec + 0.15).toFixed(3),
+        '-i', srcPath,
+        '-vf', `fps=${fps},scale=-2:'min(ih,1080)'`,
+        '-q:v', '4',
+        path.join(segDir, 'f_%05d.jpg'),
+      ],
+      { timeout: 60000 }
+    );
+
+    const files = (await fs.readdir(segDir)).filter((f) => /^f_\d+\.jpg$/.test(f)).sort();
+    job.updatedAt = Date.now();
+    res.json({ ok: true, segId, frameCount: files.length });
+  } catch (err) {
+    res.status(500).json({ error: (err.stderr || err.message || 'No se pudieron extraer frames del clip.').slice(0, 350) });
+  }
+});
+
+router.get('/frames/:jobId/seg/:segId/:index', async (req, res) => {
+  const jobId = String(req.params.jobId || '');
+  const segId = String(req.params.segId || '');
+  const idxNum = Number.parseInt(String(req.params.index || ''), 10);
+  const job = frameJobs.get(jobId);
+  if (!job || !/^s_[a-f0-9]+$/.test(segId) || !Number.isInteger(idxNum) || idxNum < 1) {
+    return res.status(404).end();
+  }
+  const filePath = path.join(job.dir, segId, `f_${String(idxNum).padStart(5, '0')}.jpg`);
+  try {
+    await fs.access(filePath);
+    res.setHeader('Content-Type', 'image/jpeg');
+    res.setHeader('Cache-Control', 'no-store');
+    res.sendFile(filePath);
+  } catch {
+    res.status(404).end();
+  }
+});
+
 router.post('/frames/:jobId/chunk', frameUpload.array('frames', 60), async (req, res) => {
   const jobId = String(req.params.jobId || '');
   const job = frameJobs.get(jobId);
@@ -178,15 +244,31 @@ router.post('/frames/:jobId/finish', async (req, res) => {
 
     ffArgs.push(
       '-vf',
-      'scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,setsar=1',
+      'scale=1080:1920:force_original_aspect_ratio=decrease:out_color_matrix=bt709:out_range=tv,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,format=yuv420p,setsar=1',
       '-c:v',
       'libx264',
+      '-profile:v',
+      'high',
+      '-level',
+      '4.1',
       '-preset',
       'fast',
       '-crf',
-      '19',
+      '21',
+      '-maxrate',
+      '8M',
+      '-bufsize',
+      '16M',
       '-pix_fmt',
       'yuv420p',
+      '-color_range',
+      'tv',
+      '-colorspace',
+      'bt709',
+      '-color_primaries',
+      'bt709',
+      '-color_trc',
+      'bt709',
       '-r',
       String(job.fps)
     );
@@ -298,19 +380,35 @@ router.post(
 
       ffArgs.push(
         '-vf',
-        'scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,setsar=1',
+        'scale=1080:1920:force_original_aspect_ratio=decrease:out_color_matrix=bt709:out_range=tv,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,format=yuv420p,setsar=1',
         '-r',
         '30',
         '-vsync',
         'cfr',
         '-c:v',
         'libx264',
+        '-profile:v',
+        'high',
+        '-level',
+        '4.1',
         '-preset',
         'fast',
         '-crf',
-        '19',
+        '21',
+        '-maxrate',
+        '8M',
+        '-bufsize',
+        '16M',
         '-pix_fmt',
-        'yuv420p'
+        'yuv420p',
+        '-color_range',
+        'tv',
+        '-colorspace',
+        'bt709',
+        '-color_primaries',
+        'bt709',
+        '-color_trc',
+        'bt709'
       );
 
       if (audioPath) {

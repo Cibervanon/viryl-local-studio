@@ -117,32 +117,39 @@ router.post('/trim', async (req, res) => {
     const base = sanitizeFilename(path.parse(safeName).name.slice(0, 45), 'clip');
     const outFilename = `${Date.now()}_${unique}_${base}_trim.mp4`;
     const outPath = path.join(UPLOADS_DIR, outFilename);
+    const tmpOutPath = path.join(UPLOADS_DIR, `_tmp_${unique}_${outFilename}`);
 
-    await runCommand(
-      'ffmpeg',
-      [
-        '-y',
-        '-ss',
-        String(start.toFixed(3)),
-        '-i',
-        srcPath,
-        '-t',
-        String(dur),
-        '-c:v',
-        'libx264',
-        '-preset',
-        'fast',
-        '-crf',
-        '20',
-        '-pix_fmt',
-        'yuv420p',
-        '-an',
-        '-movflags',
-        '+faststart',
-        outPath,
-      ],
-      { timeout: 180000 }
-    );
+    try {
+      await runCommand(
+        'ffmpeg',
+        [
+          '-y',
+          '-ss',
+          String(start.toFixed(3)),
+          '-i',
+          srcPath,
+          '-t',
+          String(dur),
+          '-c:v',
+          'libx264',
+          '-preset',
+          'fast',
+          '-crf',
+          '20',
+          '-pix_fmt',
+          'yuv420p',
+          '-an',
+          '-movflags',
+          '+faststart',
+          tmpOutPath,
+        ],
+        { timeout: 180000 }
+      );
+      await fs.rename(tmpOutPath, outPath);
+    } catch (err) {
+      await fs.unlink(tmpOutPath).catch(() => {});
+      throw err;
+    }
 
     const stat = await fs.stat(outPath);
     res.json({

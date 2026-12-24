@@ -1,6 +1,6 @@
 import { renderFrame, computeVideoTargetTime } from './renderer.js';
 
-function waitForVideoFrameReady(video, done) {
+function waitForVideoFrameReady(done) {
   let called = false;
   const finishOnce = () => {
     if (called) return;
@@ -8,14 +8,8 @@ function waitForVideoFrameReady(video, done) {
     clearTimeout(microTimer);
     done();
   };
-  // Timer fallback ensures export never freezes when tab is backgrounded / rAF is paused
-  const microTimer = setTimeout(finishOnce, 32);
-  if (typeof video.requestVideoFrameCallback === 'function') {
-    try {
-      video.requestVideoFrameCallback(() => finishOnce());
-      return;
-    } catch {}
-  }
+  // Short timer fallback ensures export never stalls when tab is hidden/throttled
+  const microTimer = setTimeout(finishOnce, 16);
   if (typeof requestAnimationFrame === 'function') {
     requestAnimationFrame(() => finishOnce());
   }
@@ -55,7 +49,7 @@ function seekVideoExact(video, targetTime, timeoutMs = 1500) {
   const maxTime = Number.isFinite(video.duration) && video.duration > 0 ? Math.max(0, video.duration - 0.03) : targetTime;
   const clamped = Math.max(0, Math.min(maxTime, targetTime));
 
-  if (Math.abs((video.currentTime || 0) - clamped) <= 0.025 && video.readyState >= 2 && !video.seeking) {
+  if (Math.abs((video.currentTime || 0) - clamped) <= 0.012 && video.readyState >= 2 && !video.seeking) {
     return Promise.resolve(true);
   }
 
@@ -71,7 +65,7 @@ function seekVideoExact(video, targetTime, timeoutMs = 1500) {
     };
     const onSeeked = () => {
       // Avoid rAF-only waits which stall when the browser tab is hidden or throttled
-      waitForVideoFrameReady(video, () => finish(video.readyState >= 2 && video.videoWidth > 0));
+      waitForVideoFrameReady(() => finish(video.readyState >= 2 && video.videoWidth > 0));
     };
     const onErr = () => finish(false);
     const timer = setTimeout(() => finish(false), timeoutMs);
@@ -96,6 +90,122 @@ function canvasToJpegBlob(canvas, quality = 0.88) {
       quality
     );
   });
+}
+
+function planExportFrameTimeline({ totalFrames, fps, cuts, activeClips, singleVideo }) {
+  const framePlan = new Array(totalFrames);
+  const segments = [];
+  let curSeg = null;
+
+  for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
+    const t = frameIdx / fps;
+    let cutIdx = 0;
+    for (let i = 0; i < cuts.length; i++) {
+      if (cuts[i] <= t + 0.0005) cutIdx = i;
+      else break;
+    }
+    const localCutTime = Math.max(0, t - (cuts[cutIdx] || 0));
+    const clip = activeClips.length > 0
+      ? (singleVideo ? activeClips[0] : activeClips[cutIdx % activeClips.length])
+      : null;
+
+    let desired = 0;
+    let isVideoWithFile = false;
+    if (clip && clip.kind === 'video') {
+      desired = computeVideoTargetTime(
+        clip,
+        singleVideo ? t : localCutTime,
+        cutIdx,
+        !singleVideo
+      ).desired;
+      isVideoWithFile = Boolean(clip.filename);
+    }
+
+    if (isVideoWithFile) {
+      const expectedNext = curSeg ? curSeg.lastDesired + 1 / fps : -999;
+      const sameClipAndContinuous =
+        curSeg &&
+        curSeg.clipId === clip.id &&
+        curSeg.cutIdx === cutIdx &&
+        Math.abs(desired - expectedNext) <= 0.12;
+
+      if (sameClipAndContinuous) {
+        curSeg.count += 1;
+        curSeg.lastDesired = desired;
+      } else {
+        curSeg = {
+          segIndex: segments.length,
+          clipId: clip.id,
+          filename: clip.filename,
+          cutIdx,
+          startFrame: frameIdx,
+          count: 1,
+          startSec: desired,
+          lastDesired: desired,
+          segId: null,
+          frameCount: 0,
+        };
+        segments.push(curSeg);
+      }
+      framePlan[frameIdx] = {
+        t,
+        cutIdx,
+        clip,
+        desired,
+        segIndex: curSeg.segIndex,
+        segFrameOffset: frameIdx - curSeg.startFrame + 1, // 1-based for ffmpeg f_%05d.jpg
+      };
+    } else {
+      curSeg = null;
+      framePlan[frameIdx] = { t, cutIdx, clip, desired, segIndex: -1, segFrameOffset: 0 };
+    }
+  }
+
+  return { framePlan, segments };
+}
+
+async function extractSegmentOnServer(jobId, seg, fps, signal) {
+  const durationSec = Math.max(0.2, seg.count / fps);
+  const res = await fetch(`/api/export/frames/${encodeURIComponent(jobId)}/extract-clip`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal,
+    body: JSON.stringify({
+      filename: seg.filename,
+      startSec: seg.startSec,
+      durationSec,
+      fps,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.segId) {
+    throw new Error(data.error || 'No se pudo extraer el tramo del video con ffmpeg.');
+  }
+  seg.segId = data.segId;
+  seg.frameCount = Math.max(0, Number(data.frameCount) || 0);
+}
+
+async function loadExtractedBitmap(jobId, seg, offset, signal) {
+  if (!seg || !seg.segId || seg.frameCount <= 0) return null;
+  const clampedIdx = Math.max(1, Math.min(seg.frameCount, offset));
+  const res = await fetch(
+    `/api/export/frames/${encodeURIComponent(jobId)}/seg/${encodeURIComponent(seg.segId)}/${clampedIdx}`,
+    { signal }
+  );
+  if (!res.ok) return null;
+  const blob = await res.blob();
+  if (typeof createImageBitmap === 'function') {
+    return createImageBitmap(blob);
+  }
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    return img;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 async function uploadFrameBatch(jobId, startIndex, blobs, signal) {
@@ -185,11 +295,60 @@ export async function exportVariationToMp4({
     variation,
   };
 
+  const activeBitmaps = new Map();
+  const clearClipBitmap = (clip) => {
+    if (!clip) return;
+    const prev = activeBitmaps.get(clip.id);
+    if (prev && typeof prev.close === 'function') {
+      try {
+        prev.close();
+      } catch {}
+    }
+    activeBitmaps.delete(clip.id);
+    clip._exportFrameBitmap = null;
+  };
+
   try {
-    // Ensure active video elements have decoded metadata/first frame before loop starts
+    const { framePlan, segments } = planExportFrameTimeline({
+      totalFrames,
+      fps,
+      cuts,
+      activeClips,
+      singleVideo,
+    });
+
+    // Fast path: extract exact sequential JPEG frames for each cut segment with FFmpeg!
+    // This completely eliminates browser <video> random-seek lag/freezes on large 1080p60 long-GOP clips.
+    const failedSegs = new Set();
+    if (segments.length > 0) {
+      for (let s = 0; s < segments.length; s++) {
+        if (signal?.aborted) {
+          const abortErr = new Error('Exportación cancelada por el usuario.');
+          abortErr.name = 'AbortError';
+          throw abortErr;
+        }
+        const seg = segments[s];
+        if (onProgress) {
+          const pct = 3 + Math.round(((s + 1) / segments.length) * 22);
+          onProgress(pct, `Extrayendo frames exactos (${s + 1}/${segments.length}) con ffmpeg…`);
+        }
+        try {
+          await extractSegmentOnServer(jobId, seg, fps, signal);
+        } catch (err) {
+          if (err?.name === 'AbortError') throw err;
+          failedSegs.add(seg.segIndex);
+        }
+      }
+    }
+
+    // Only pre-warm HTML <video> elements that had no server segment or failed extraction
     for (const c of uniqueVideos) {
       if (signal?.aborted) break;
-      await ensureVideoLoaded(c.element, 4500);
+      const needsFallback =
+        !c.filename || segments.some((seg) => seg.clipId === c.id && failedSegs.has(seg.segIndex));
+      if (needsFallback) {
+        await ensureVideoLoaded(c.element, 4500);
+      }
       c._seekTimeoutStreak = 0;
     }
 
@@ -197,6 +356,9 @@ export async function exportVariationToMp4({
     let batchBlobs = [];
     let batchStartIdx = 0;
     let lastCutIdx = -1;
+    let inFlightUpload = null;
+    const renderPctStart = segments.length > 0 ? 25 : 2;
+    const renderPctSpan = 85 - renderPctStart;
 
     for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
       if (signal?.aborted) {
@@ -204,29 +366,23 @@ export async function exportVariationToMp4({
         abortErr.name = 'AbortError';
         throw abortErr;
       }
-      const t = frameIdx / fps;
-
-      let cutIdx = 0;
-      for (let i = 0; i < cuts.length; i++) {
-        if (cuts[i] <= t + 0.0005) cutIdx = i;
-        else break;
-      }
+      const plan = framePlan[frameIdx];
+      const { t, cutIdx, clip, desired, segIndex, segFrameOffset } = plan;
       const cutChanged = cutIdx !== lastCutIdx;
       lastCutIdx = cutIdx;
-      const localCutTime = Math.max(0, t - (cuts[cutIdx] || 0));
 
-      // Deterministically seek the active video clip to its exact frame before drawing
-      if (activeClips.length > 0) {
-        const clip = singleVideo ? activeClips[0] : activeClips[cutIdx % activeClips.length];
-        if (clip && clip.kind === 'video' && clip.element) {
-          const { desired } = computeVideoTargetTime(
-            clip,
-            singleVideo ? t : localCutTime,
-            cutIdx,
-            !singleVideo
-          );
+      if (clip && clip.kind === 'video') {
+        if (segIndex >= 0 && !failedSegs.has(segIndex) && segments[segIndex]?.frameCount > 0) {
+          const bmp = await loadExtractedBitmap(jobId, segments[segIndex], segFrameOffset, signal);
+          clearClipBitmap(clip);
+          if (bmp) {
+            activeBitmaps.set(clip.id, bmp);
+            clip._exportFrameBitmap = bmp;
+          }
+        } else if (clip.element) {
+          clearClipBitmap(clip);
           const streak = clip._seekTimeoutStreak || 0;
-          const waitMs = streak >= 2 ? 120 : cutChanged ? 1600 : 900;
+          const waitMs = streak >= 3 ? 250 : cutChanged ? 2000 : 1100;
           const seekOk = await seekVideoExact(clip.element, desired, waitMs);
           clip._seekTimeoutStreak = seekOk ? 0 : Math.min(10, streak + 1);
         }
@@ -246,31 +402,40 @@ export async function exportVariationToMp4({
         beatInfo
       );
 
-      const blob = await canvasToJpegBlob(canvas, 0.88);
+      const blob = await canvasToJpegBlob(canvas, 0.84);
       batchBlobs.push(blob);
 
       if (batchBlobs.length >= BATCH_SIZE || frameIdx === totalFrames - 1) {
-        await uploadFrameBatch(jobId, batchStartIdx, batchBlobs, signal);
-        batchStartIdx += batchBlobs.length;
+        if (inFlightUpload) {
+          await inFlightUpload;
+        }
+        const uploadBlobs = batchBlobs;
+        const uploadStart = batchStartIdx;
+        batchStartIdx += uploadBlobs.length;
         batchBlobs = [];
+        inFlightUpload = uploadFrameBatch(jobId, uploadStart, uploadBlobs, signal);
       }
 
-      if (onProgress && (frameIdx % 3 === 0 || frameIdx === totalFrames - 1)) {
-        const pct = Math.min(82, Math.round(((frameIdx + 1) / totalFrames) * 82));
+      if (onProgress && (frameIdx % 4 === 0 || frameIdx === totalFrames - 1)) {
+        const pct = Math.min(85, renderPctStart + Math.round(((frameIdx + 1) / totalFrames) * renderPctSpan));
         onProgress(
           pct,
-          `Frame ${frameIdx + 1}/${totalFrames} (${t.toFixed(1)}s / ${exactDuration.toFixed(1)}s)…`
+          `Renderizando frame ${frameIdx + 1}/${totalFrames} (${t.toFixed(1)}s / ${exactDuration.toFixed(1)}s)…`
         );
       }
 
       // Yield periodically so the UI stays responsive and Cancel clicks register promptly
-      if (frameIdx % 10 === 9) {
+      if (frameIdx % 12 === 11) {
         await new Promise((r) => setTimeout(r, 0));
       }
     }
 
+    if (inFlightUpload) {
+      await inFlightUpload;
+    }
+
     if (onProgress) {
-      onProgress(86, 'Codificando MP4 (1080×1920 · 30fps exactos) y mezclando audio con ffmpeg…');
+      onProgress(88, 'Codificando MP4 (1080×1920 · 30fps exactos) y mezclando audio con ffmpeg…');
     }
 
     const finRes = await fetch(`/api/export/frames/${encodeURIComponent(jobId)}/finish`, {
@@ -295,6 +460,7 @@ export async function exportVariationToMp4({
   } finally {
     for (const c of uniqueVideos) {
       c._lastCutIndex = -1;
+      clearClipBitmap(c);
     }
   }
 }

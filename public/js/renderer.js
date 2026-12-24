@@ -457,8 +457,12 @@ function drawFallbackClipVisual(ctx, width, height, clip, totalZoom, focalX) {
   return false;
 }
 
-  // In deterministic export mode, draw live frame when decoded, and cache it so a slow/hiccuping seek never leaves a black frame behind lyrics
+  // In deterministic export mode, prefer exact FFmpeg-extracted bitmap (0 stutter/lag even on huge 1080p60 long-GOP clips!)
   if (isExporting) {
+    if (clip._exportFrameBitmap) {
+      drawCoverFit(ctx, clip._exportFrameBitmap, width, height, totalZoom, focalX);
+      return;
+    }
     if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
       drawCoverFit(ctx, video, width, height, totalZoom, focalX);
       cacheLastGoodFrame(clip, video, 720);
