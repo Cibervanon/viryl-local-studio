@@ -30,10 +30,14 @@ const frameUpload = multer({
 const frameJobs = new Map();
 const FRAME_JOB_TTL_MS = 20 * 60 * 1000;
 
+const JOB_ID_RE = /^\d+_[a-f0-9]+$/;
+
 async function cleanupFrameJob(jobId) {
-  const job = frameJobs.get(jobId);
-  frameJobs.delete(jobId);
-  const dir = job?.dir || path.join(EXPORTS_DIR, `_frames_${path.basename(String(jobId || ''))}`);
+  const safeId = String(jobId || '');
+  const job = frameJobs.get(safeId);
+  frameJobs.delete(safeId);
+  if (!job && !JOB_ID_RE.test(safeId)) return;
+  const dir = job?.dir || path.join(EXPORTS_DIR, `_frames_${safeId}`);
   await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
 }
 
@@ -105,7 +109,11 @@ router.post('/frames/:jobId/chunk', frameUpload.array('frames', 60), async (req,
 
   try {
     const files = req.files || [];
-    const startIndex = Math.max(0, Number(req.body?.startIndex) || 0);
+    const rawStart = Number(req.body?.startIndex);
+    if (!Number.isInteger(rawStart) || rawStart < 0 || rawStart > 50000) {
+      return res.status(400).json({ error: 'Índice de frame inválido.' });
+    }
+    const startIndex = rawStart;
     if (!files.length) {
       return res.status(400).json({ error: 'No se recibieron frames en el lote.' });
     }
@@ -134,6 +142,13 @@ router.post('/frames/:jobId/finish', async (req, res) => {
   }
 
   try {
+    const firstFramePath = path.join(job.dir, 'frame_000000.jpg');
+    try {
+      await fs.access(firstFramePath);
+    } catch {
+      return res.status(400).json({ error: 'No se recibieron frames válidos para generar el MP4. Intenta exportar de nuevo.' });
+    }
+
     const totalFrames = Math.max(1, Number(req.body?.totalFrames) || job.frameCount);
     const exactDuration = Number((totalFrames / job.fps).toFixed(3));
     const unique = crypto.randomBytes(3).toString('hex');
@@ -173,9 +188,7 @@ router.post('/frames/:jobId/finish', async (req, res) => {
       '-pix_fmt',
       'yuv420p',
       '-r',
-      String(job.fps),
-      '-fps_mode',
-      'cfr'
+      String(job.fps)
     );
 
     if (job.audioPath) {
@@ -288,7 +301,7 @@ router.post(
         'scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,setsar=1',
         '-r',
         '30',
-        '-fps_mode',
+        '-vsync',
         'cfr',
         '-c:v',
         'libx264',

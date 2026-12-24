@@ -19,26 +19,52 @@ export async function ensureDataDirs() {
   await fs.mkdir(EXPORTS_DIR, { recursive: true });
 }
 
-export async function resolveYtDlpPath() {
-  const candidates = [
-    path.join(process.env.APPDATA || '', 'Python', 'Python314', 'Scripts', 'yt-dlp.exe'),
-    path.join(process.env.APPDATA || '', 'Python', 'Python313', 'Scripts', 'yt-dlp.exe'),
-    path.join(process.env.APPDATA || '', 'Python', 'Python312', 'Scripts', 'yt-dlp.exe'),
-    'yt-dlp',
-  ];
-  for (const cmd of candidates) {
-    if (!cmd) continue;
-    if (cmd !== 'yt-dlp') {
+async function findPythonScriptBinary(exeName) {
+  const bases = [];
+  if (process.platform === 'win32') {
+    if (process.env.APPDATA) bases.push(path.join(process.env.APPDATA, 'Python'));
+    if (process.env.LOCALAPPDATA) bases.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'Python'));
+    for (const base of bases) {
       try {
-        await fs.access(cmd);
-        return cmd;
-      } catch {
-        continue;
-      }
+        const entries = await fs.readdir(base, { withFileTypes: true });
+        const pyDirs = entries
+          .filter((e) => e.isDirectory() && /^Python3\d+$/i.test(e.name))
+          .map((e) => e.name)
+          .sort()
+          .reverse();
+        for (const dir of pyDirs) {
+          const candidate = path.join(base, dir, 'Scripts', exeName);
+          try {
+            await fs.access(candidate);
+            return candidate;
+          } catch {}
+        }
+      } catch {}
     }
-    return cmd;
+  }
+  return null;
+}
+
+export async function resolveYtDlpPath() {
+  if (process.platform === 'win32') {
+    const found = await findPythonScriptBinary('yt-dlp.exe');
+    if (found) return found;
   }
   return 'yt-dlp';
+}
+
+let _cachedPythonCmd = null;
+export async function resolvePythonCommand() {
+  if (_cachedPythonCmd) return _cachedPythonCmd;
+  const candidates = process.platform === 'win32' ? ['python', 'python3', 'py'] : ['python3', 'python'];
+  for (const cmd of candidates) {
+    try {
+      await execFileAsync(cmd, ['--version'], { timeout: 5000 });
+      _cachedPythonCmd = cmd;
+      return cmd;
+    } catch {}
+  }
+  return candidates[0];
 }
 
 export async function checkTool(command, args = ['--version']) {

@@ -426,40 +426,56 @@ function drawVideoClip(
   const totalZoom = userZoom * fxZoom;
   const focalX = clip.focalX ?? 50;
 
-  // In deterministic export mode, exporter already waited for `seeked`, so draw the exact live frame!
-  if (isExporting && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
-    drawCoverFit(ctx, video, width, height, totalZoom, focalX);
+function cacheLastGoodFrame(clip, video, maxWidth = 480) {
+  if (!video || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) return;
+  const cw = Math.min(maxWidth, video.videoWidth);
+  const ch = Math.max(1, Math.round((cw / video.videoWidth) * video.videoHeight));
+  if (!clip._lastFrameCanvas) {
+    clip._lastFrameCanvas = document.createElement('canvas');
+  }
+  if (clip._lastFrameCanvas.width !== cw || clip._lastFrameCanvas.height !== ch) {
+    clip._lastFrameCanvas.width = cw;
+    clip._lastFrameCanvas.height = ch;
+  }
+  try {
+    const fctx = clip._lastFrameCanvas.getContext('2d');
+    fctx.drawImage(video, 0, 0, cw, ch);
+    clip._hasCachedFrame = true;
+  } catch {}
+}
+
+function drawFallbackClipVisual(ctx, width, height, clip, totalZoom, focalX) {
+  if (clip._hasCachedFrame && clip._lastFrameCanvas) {
+    drawCoverFit(ctx, clip._lastFrameCanvas, width, height, totalZoom, focalX);
+    return true;
+  }
+  const thumb = getFallbackThumb(clip);
+  if (thumb) {
+    drawCoverFit(ctx, thumb, width, height, totalZoom, focalX);
+    return true;
+  }
+  return false;
+}
+
+  // In deterministic export mode, draw live frame when decoded, and cache it so a slow/hiccuping seek never leaves a black frame behind lyrics
+  if (isExporting) {
+    if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+      drawCoverFit(ctx, video, width, height, totalZoom, focalX);
+      cacheLastGoodFrame(clip, video, 720);
+      return;
+    }
+    drawFallbackClipVisual(ctx, width, height, clip, totalZoom, focalX);
     return;
   }
 
   // Preview mode: avoid black flash while mid-seek by drawing cached last good frame or thumb
   if (video.readyState >= 2 && !video.seeking && video.videoWidth > 0 && video.videoHeight > 0) {
     drawCoverFit(ctx, video, width, height, totalZoom, focalX);
-
-    // Update cached last good frame offscreen (capped at 480px wide for fast copies)
     if (cutChangedForClip || !clip._hasCachedFrame) {
-      const cw = Math.min(480, video.videoWidth);
-      const ch = Math.max(1, Math.round((cw / video.videoWidth) * video.videoHeight));
-      if (!clip._lastFrameCanvas) {
-        clip._lastFrameCanvas = document.createElement('canvas');
-      }
-      if (clip._lastFrameCanvas.width !== cw || clip._lastFrameCanvas.height !== ch) {
-        clip._lastFrameCanvas.width = cw;
-        clip._lastFrameCanvas.height = ch;
-      }
-      try {
-        const fctx = clip._lastFrameCanvas.getContext('2d');
-        fctx.drawImage(video, 0, 0, cw, ch);
-        clip._hasCachedFrame = true;
-      } catch {}
+      cacheLastGoodFrame(clip, video, 480);
     }
-  } else if (clip._hasCachedFrame && clip._lastFrameCanvas) {
-    drawCoverFit(ctx, clip._lastFrameCanvas, width, height, totalZoom, focalX);
   } else {
-    const thumb = getFallbackThumb(clip);
-    if (thumb) {
-      drawCoverFit(ctx, thumb, width, height, totalZoom, focalX);
-    }
+    drawFallbackClipVisual(ctx, width, height, clip, totalZoom, focalX);
   }
 }
 

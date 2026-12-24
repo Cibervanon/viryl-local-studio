@@ -53,19 +53,28 @@ if errorlevel 1 (
 )
 
 :: 5. Python + faster-whisper (opcional)
+set PY_CMD=
 where python >nul 2>nul
-if errorlevel 1 (
+if not errorlevel 1 (
+  python -c "import sys" >nul 2>nul
+  if not errorlevel 1 set PY_CMD=python
+)
+if "%PY_CMD%"=="" (
+  where py >nul 2>nul
+  if not errorlevel 1 set PY_CMD=py
+)
+if "%PY_CMD%"=="" (
   echo [AVISO] Python no encontrado (opcional: letras con IA local faster-whisper).
   echo         Instalalo con: winget install Python.Python.3.12
 ) else (
-  for /f "delims=" %%p in ('python --version 2^>^&1') do echo [OK] %%p
-  python -c "import faster_whisper" >nul 2>nul
+  for /f "delims=" %%p in ('%PY_CMD% --version 2^>^&1') do echo [OK] %%p
+  %PY_CMD% -c "import faster_whisper" >nul 2>nul
   if errorlevel 1 (
     echo [AVISO] faster-whisper no esta instalado (opcional para letras IA local).
     set /p INSTALL_FW="Quieres instalar faster-whisper ahora? (s/n): "
     if /i "%INSTALL_FW%"=="s" (
       echo [INFO] Instalando faster-whisper...
-      python -m pip install -U faster-whisper
+      %PY_CMD% -m pip install -U faster-whisper
     )
   ) else (
     echo [OK] faster-whisper instalado.

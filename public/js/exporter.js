@@ -1,34 +1,86 @@
 import { renderFrame, computeVideoTargetTime } from './renderer.js';
 
-function seekVideoExact(video, targetTime, timeoutMs = 1500) {
-  if (!video) return Promise.resolve();
-  const clamped = Math.max(0, Math.min(Math.max(0, (video.duration || targetTime) - 0.02), targetTime));
+function waitForVideoFrameReady(video, done) {
+  let called = false;
+  const finishOnce = () => {
+    if (called) return;
+    called = true;
+    clearTimeout(microTimer);
+    done();
+  };
+  // Timer fallback ensures export never freezes when tab is backgrounded / rAF is paused
+  const microTimer = setTimeout(finishOnce, 32);
+  if (typeof video.requestVideoFrameCallback === 'function') {
+    try {
+      video.requestVideoFrameCallback(() => finishOnce());
+      return;
+    } catch {}
+  }
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => finishOnce());
+  }
+}
 
-  if (Math.abs(video.currentTime - clamped) <= 0.025 && video.readyState >= 2 && !video.seeking) {
-    return Promise.resolve();
+function ensureVideoLoaded(video, timeoutMs = 4000) {
+  if (!video) return Promise.resolve(false);
+  if (video.readyState >= 2 && video.videoWidth > 0) return Promise.resolve(true);
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      video.removeEventListener('loadeddata', onReady);
+      video.removeEventListener('canplay', onReady);
+      video.removeEventListener('error', onErr);
+      resolve(ok);
+    };
+    const onReady = () => finish(video.readyState >= 2 && video.videoWidth > 0);
+    const onErr = () => finish(false);
+    const timer = setTimeout(() => finish(video.readyState >= 2 && video.videoWidth > 0), timeoutMs);
+    video.addEventListener('loadeddata', onReady, { once: true });
+    video.addEventListener('canplay', onReady, { once: true });
+    video.addEventListener('error', onErr, { once: true });
+    if (video.readyState === 0 && video.src) {
+      try {
+        video.load();
+      } catch {}
+    }
+  });
+}
+
+function seekVideoExact(video, targetTime, timeoutMs = 1500) {
+  if (!video) return Promise.resolve(false);
+  const maxTime = Number.isFinite(video.duration) && video.duration > 0 ? Math.max(0, video.duration - 0.03) : targetTime;
+  const clamped = Math.max(0, Math.min(maxTime, targetTime));
+
+  if (Math.abs((video.currentTime || 0) - clamped) <= 0.025 && video.readyState >= 2 && !video.seeking) {
+    return Promise.resolve(true);
   }
 
   return new Promise((resolve) => {
     let settled = false;
-    const finish = () => {
+    const finish = (ok) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       video.removeEventListener('seeked', onSeeked);
-      video.removeEventListener('error', onSeeked);
-      resolve();
+      video.removeEventListener('error', onErr);
+      resolve(ok);
     };
     const onSeeked = () => {
-      // Wait a micro-tick so the compositor publishes the decoded frame
-      requestAnimationFrame(() => finish());
+      // Avoid rAF-only waits which stall when the browser tab is hidden or throttled
+      waitForVideoFrameReady(video, () => finish(video.readyState >= 2 && video.videoWidth > 0));
     };
-    const timer = setTimeout(finish, timeoutMs);
+    const onErr = () => finish(false);
+    const timer = setTimeout(() => finish(false), timeoutMs);
     video.addEventListener('seeked', onSeeked, { once: true });
-    video.addEventListener('error', onSeeked, { once: true });
+    video.addEventListener('error', onErr, { once: true });
     try {
       video.currentTime = clamped;
     } catch {
-      finish();
+      finish(false);
     }
   });
 }
@@ -46,7 +98,7 @@ function canvasToJpegBlob(canvas, quality = 0.88) {
   });
 }
 
-async function uploadFrameBatch(jobId, startIndex, blobs) {
+async function uploadFrameBatch(jobId, startIndex, blobs, signal) {
   const fd = new FormData();
   fd.append('startIndex', String(startIndex));
   blobs.forEach((blob, i) => {
@@ -55,6 +107,7 @@ async function uploadFrameBatch(jobId, startIndex, blobs) {
   const res = await fetch(`/api/export/frames/${encodeURIComponent(jobId)}/chunk`, {
     method: 'POST',
     body: fd,
+    signal,
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -107,6 +160,7 @@ export async function exportVariationToMp4({
   const startRes = await fetch('/api/export/frames/start', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal,
     body: JSON.stringify({
       title: `${state.audio.name || 'viryl'}_v${variation.label}`,
       fps,
@@ -132,6 +186,13 @@ export async function exportVariationToMp4({
   };
 
   try {
+    // Ensure active video elements have decoded metadata/first frame before loop starts
+    for (const c of uniqueVideos) {
+      if (signal?.aborted) break;
+      await ensureVideoLoaded(c.element, 4500);
+      c._seekTimeoutStreak = 0;
+    }
+
     const BATCH_SIZE = 20;
     let batchBlobs = [];
     let batchStartIdx = 0;
@@ -164,7 +225,10 @@ export async function exportVariationToMp4({
             cutIdx,
             !singleVideo
           );
-          await seekVideoExact(clip.element, desired, cutChanged ? 1800 : 1000);
+          const streak = clip._seekTimeoutStreak || 0;
+          const waitMs = streak >= 2 ? 120 : cutChanged ? 1600 : 900;
+          const seekOk = await seekVideoExact(clip.element, desired, waitMs);
+          clip._seekTimeoutStreak = seekOk ? 0 : Math.min(10, streak + 1);
         }
       }
 
@@ -186,7 +250,7 @@ export async function exportVariationToMp4({
       batchBlobs.push(blob);
 
       if (batchBlobs.length >= BATCH_SIZE || frameIdx === totalFrames - 1) {
-        await uploadFrameBatch(jobId, batchStartIdx, batchBlobs);
+        await uploadFrameBatch(jobId, batchStartIdx, batchBlobs, signal);
         batchStartIdx += batchBlobs.length;
         batchBlobs = [];
       }
@@ -198,6 +262,11 @@ export async function exportVariationToMp4({
           `Frame ${frameIdx + 1}/${totalFrames} (${t.toFixed(1)}s / ${exactDuration.toFixed(1)}s)…`
         );
       }
+
+      // Yield periodically so the UI stays responsive and Cancel clicks register promptly
+      if (frameIdx % 10 === 9) {
+        await new Promise((r) => setTimeout(r, 0));
+      }
     }
 
     if (onProgress) {
@@ -207,6 +276,7 @@ export async function exportVariationToMp4({
     const finRes = await fetch(`/api/export/frames/${encodeURIComponent(jobId)}/finish`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal,
       body: JSON.stringify({ totalFrames }),
     });
     const finData = await finRes.json().catch(() => ({}));

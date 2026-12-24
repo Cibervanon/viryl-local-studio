@@ -78,7 +78,7 @@ export function loadImageElement(url) {
   });
 }
 
-export function loadVideoElement(url) {
+export function loadVideoElement(url, timeoutMs = 20000) {
   return new Promise((resolve, reject) => {
     const video = document.createElement('video');
     video.crossOrigin = 'anonymous';
@@ -87,18 +87,21 @@ export function loadVideoElement(url) {
     video.playsInline = true;
     video.preload = 'auto';
 
-    const onReady = () => {
-      cleanup();
-      resolve(video);
-    };
-    const onErr = () => {
-      cleanup();
-      reject(new Error('No se pudo cargar el clip de video.'));
-    };
-    const cleanup = () => {
+    let settled = false;
+    const finish = (fn, arg) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
       video.removeEventListener('loadeddata', onReady);
       video.removeEventListener('error', onErr);
+      fn(arg);
     };
+    const onReady = () => finish(resolve, video);
+    const onErr = () => finish(reject, new Error('No se pudo cargar el clip de video (formato no compatible o archivo dañado).'));
+    const timer = setTimeout(() => {
+      if (video.readyState >= 1) finish(resolve, video);
+      else finish(reject, new Error('Tiempo de espera agotado al cargar el video.'));
+    }, timeoutMs);
 
     video.addEventListener('loadeddata', onReady);
     video.addEventListener('error', onErr);
@@ -110,15 +113,26 @@ export function loadVideoElement(url) {
 export async function buildClipFromServerItem(item) {
   if (item.kind === 'video') {
     const videoEl = await loadVideoElement(item.url);
-    // Seek slightly forward for a non-black thumbnail
+    // Seek slightly forward for a non-black thumbnail (with safety timeout)
     if (videoEl.duration > 0.5) {
       await new Promise((r) => {
+        let doneFlag = false;
         const done = () => {
+          if (doneFlag) return;
+          doneFlag = true;
+          clearTimeout(timer);
           videoEl.removeEventListener('seeked', done);
+          videoEl.removeEventListener('error', done);
           r();
         };
-        videoEl.addEventListener('seeked', done);
-        videoEl.currentTime = Math.min(0.4, videoEl.duration * 0.2);
+        const timer = setTimeout(done, 4000);
+        videoEl.addEventListener('seeked', done, { once: true });
+        videoEl.addEventListener('error', done, { once: true });
+        try {
+          videoEl.currentTime = Math.min(0.4, videoEl.duration * 0.2);
+        } catch {
+          done();
+        }
       });
     }
     const { colorBucket, thumbDataUrl } = analyzeMediaElementColor(videoEl);

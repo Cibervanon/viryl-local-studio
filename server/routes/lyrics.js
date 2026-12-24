@@ -2,7 +2,7 @@ import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import crypto from 'node:crypto';
-import { ROOT_DIR, UPLOADS_DIR, runCommand } from '../utils/tools.js';
+import { ROOT_DIR, UPLOADS_DIR, runCommand, resolvePythonCommand } from '../utils/tools.js';
 
 const router = express.Router();
 const SCRIPT_PATH = path.join(ROOT_DIR, 'server', 'scripts', 'transcribe_lyrics.py');
@@ -70,7 +70,8 @@ router.post('/transcribe', async (req, res) => {
     const pyArgs = [SCRIPT_PATH, tmpWav, model, lang];
     if (tmpTxt) pyArgs.push(tmpTxt);
 
-    const { stdout } = await runCommand('python', pyArgs, {
+    const pythonCmd = await resolvePythonCommand();
+    const { stdout } = await runCommand(pythonCmd, pyArgs, {
       timeout: 240000,
       env: { ...process.env, PYTHONIOENCODING: 'utf-8', HF_HUB_DISABLE_SYMLINKS_WARNING: '1' },
     });

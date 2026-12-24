@@ -8,6 +8,7 @@ import {
   ensureDataDirs,
   checkTool,
   resolveYtDlpPath,
+  resolvePythonCommand,
 } from './utils/tools.js';
 import mediaRouter from './routes/media.js';
 import youtubeRouter from './routes/youtube.js';
@@ -49,18 +50,25 @@ async function start() {
     console.log(`  Limpieza: ${cleaned} archivo(s)/carpeta(s) temporal(es) eliminado(s).`);
   }
 
-  const ytdlpBin = await resolveYtDlpPath();
+  const [ytdlpBin, pythonCmd] = await Promise.all([
+    resolveYtDlpPath(),
+    resolvePythonCommand(),
+  ]);
   const [ytdlp, ffmpeg, whisper] = await Promise.all([
     checkTool(ytdlpBin, ['--version']),
     checkTool('ffmpeg', ['-version']),
-    checkTool('python', ['-c', 'import faster_whisper; print(faster_whisper.__version__)']),
+    checkTool(pythonCmd, ['-c', 'import faster_whisper; print(faster_whisper.__version__)']),
   ]);
 
   const app = express();
   app.use(express.json({ limit: '20mb' }));
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    next();
+  });
 
-  app.use('/uploads', express.static(UPLOADS_DIR));
-  app.use('/exports', express.static(EXPORTS_DIR));
+  app.use('/uploads', express.static(UPLOADS_DIR, { fallthrough: true }));
+  app.use('/exports', express.static(EXPORTS_DIR, { fallthrough: true }));
   app.use(express.static(path.join(ROOT_DIR, 'public')));
 
   app.get('/api/health', (_req, res) => {
@@ -80,11 +88,20 @@ async function start() {
     res.status(500).json({ error: err?.message || 'Error interno del servidor.' });
   });
 
-  app.listen(PORT, () => {
+  const server = app.listen(PORT, () => {
     console.log(`Viryl Local Studio corriendo en http://localhost:${PORT}`);
     console.log(`  yt-dlp:  ${ytdlp.available ? ytdlp.version : 'NO DETECTADO'}`);
     console.log(`  ffmpeg:  ${ffmpeg.available ? ffmpeg.version : 'NO DETECTADO'}`);
     console.log(`  whisper: ${whisper.available ? 'faster-whisper ' + whisper.version : 'NO DETECTADO'}`);
+    console.log(`  python:  ${pythonCmd}`);
+  });
+  server.on('error', (err) => {
+    if (err?.code === 'EADDRINUSE') {
+      console.error(`\n[AVISO] El puerto ${PORT} ya está en uso. Viryl Local Studio seguramente ya está abierto en http://localhost:${PORT}`);
+      process.exit(1);
+    }
+    console.error('Error del servidor:', err);
+    process.exit(1);
   });
 }
 
